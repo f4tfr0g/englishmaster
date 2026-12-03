@@ -822,7 +822,7 @@ export const onRequest = async (context: PagesContext): Promise<Response> => {
   // ---------------------------------------------------------------------------
   if (pathname === '/api/mistakes/explain' && request.method === 'POST') {
     try {
-      const body = (await request.json().catch(() => ({}))) as {
+      const reqBody = body as {
         prompt?: string;
         options?: string[];
         lastUserAnswer?: string;
@@ -833,20 +833,20 @@ export const onRequest = async (context: PagesContext): Promise<Response> => {
         preferredProvider?: ProviderChoice;
       };
 
-      const cleanPrompt = String(body.prompt ?? '').trim();
+      const cleanPrompt = String(reqBody.prompt ?? '').trim();
       if (!cleanPrompt) {
         return jsonResponse({ error: '缺少错题题干（prompt）参数。' }, 400);
       }
 
-      const cleanKnowledge = String(body.knowledgeLabel ?? '核心考点').trim();
-      const cleanUserAns = String(body.lastUserAnswer ?? '未作答').trim();
-      const cleanCorrectAns = String(body.correctAnswer ?? '').trim();
-      const cleanOrigExp = String(body.explanationZh ?? '').trim();
-      const cleanOptions = Array.isArray(body.options)
-        ? body.options.map((o) => String(o).trim()).filter(Boolean)
+      const cleanKnowledge = String(reqBody.knowledgeLabel ?? '核心考点').trim();
+      const cleanUserAns = String(reqBody.lastUserAnswer ?? '未作答').trim();
+      const cleanCorrectAns = String(reqBody.correctAnswer ?? '').trim();
+      const cleanOrigExp = String(reqBody.explanationZh ?? '').trim();
+      const cleanOptions = Array.isArray(reqBody.options)
+        ? reqBody.options.map((o) => String(o).trim()).filter(Boolean)
         : [];
-      const cleanTags = Array.isArray(body.tags)
-        ? body.tags.map((t) => String(t).trim()).filter(Boolean)
+      const cleanTags = Array.isArray(reqBody.tags)
+        ? reqBody.tags.map((t) => String(t).trim()).filter(Boolean)
         : [];
 
       interface RawMistakeExplain {
@@ -862,7 +862,7 @@ export const onRequest = async (context: PagesContext): Promise<Response> => {
       }
 
       const { data: parsed, providerLabel } = await callStructuredEdgeAi<RawMistakeExplain>(env, {
-        preferredProvider: body.preferredProvider,
+        preferredProvider: reqBody.preferredProvider,
         systemInstruction:
           '你是一位经验丰富的中国初中英语与中考命题名师。请针对学生的错题进行“考点深度剖析、错误原因诊断、解题口诀归纳”，并命制2道高质量的同类考点举一反三单选题（4个选项）。所有解析使用清晰易懂的中文。',
         prompt: `请对以下初中英语错题进行深度解析与同类题归纳：
@@ -929,7 +929,7 @@ ${cleanOrigExp ? `【基础解析参考】${cleanOrigExp}` : ''}`,
   // POST /api/zhongkao150/translate
   if (pathname === '/api/zhongkao150/translate' && request.method === 'POST') {
     try {
-      const body = (await request.json().catch(() => ({}))) as {
+      const reqBody = body as {
         passageId?: string;
         title?: string;
         passageType?: string;
@@ -937,11 +937,11 @@ ${cleanOrigExp ? `【基础解析参考】${cleanOrigExp}` : ''}`,
         preferredProvider?: ProviderChoice;
       };
 
-      const cleanId = String(body.passageId ?? '').trim().slice(0, 80);
-      const cleanTitle = String(body.title ?? '').trim().slice(0, 140);
-      const cleanType = String(body.passageType ?? '').trim().slice(0, 40);
-      const cleanParagraphs = Array.isArray(body.paragraphs)
-        ? body.paragraphs
+      const cleanId = String(reqBody.passageId ?? '').trim().slice(0, 80);
+      const cleanTitle = String(reqBody.title ?? '').trim().slice(0, 140);
+      const cleanType = String(reqBody.passageType ?? '').trim().slice(0, 40);
+      const cleanParagraphs = Array.isArray(reqBody.paragraphs)
+        ? reqBody.paragraphs
             .slice(0, 40)
             .map((p) => String(p ?? '').trim().slice(0, 1800))
             .filter(Boolean)
@@ -958,7 +958,7 @@ ${cleanOrigExp ? `【基础解析参考】${cleanOrigExp}` : ''}`,
       const { data: parsed, providerLabel } = await callStructuredEdgeAi<{
         translations?: string[];
       }>(env, {
-        preferredProvider: body.preferredProvider,
+        preferredProvider: reqBody.preferredProvider,
         systemInstruction:
           '你是一位资深中国初中英语与中考教研翻译专家。请将输入的英文中考语篇逐段准确翻译为通顺、自然、忠实原文的简体中文参考译文。严格要求：1) 返回的 translations 数组长度和顺序必须与输入段落完全一一对应；2) 若英文段落中含有编号填空标记（如 ___1___、___1___(spend)、s___2___），请在中文译文的对应语义位置保留“(1) ____”样式的空位标记，切勿直接填入或泄露答案词；3) 不要添加额外解释或段落编号前缀。',
         prompt: `题型：${cleanType || '中考阅读/完形语篇'}\n标题：${cleanTitle || cleanId}\n共 ${cleanParagraphs.length} 段，请逐段输出中文参考译文：\n\n${numberedInput}`,
