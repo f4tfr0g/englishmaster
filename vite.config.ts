@@ -25,6 +25,19 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          // Cloudflare Pages enforces a 25 MiB single-file limit; remove unused oversized PDFs from dist
+          const distAistudio = path.resolve(distDir, 'assets/aistudio');
+          if (fs.existsSync(distAistudio)) {
+            const maxBytes = 20 * 1024 * 1024;
+            for (const entry of fs.readdirSync(distAistudio)) {
+              if (!entry.toLowerCase().endsWith('.pdf')) continue;
+              const fullPath = path.join(distAistudio, entry);
+              const stat = fs.statSync(fullPath);
+              if (stat.isFile() && stat.size > maxBytes) {
+                fs.rmSync(fullPath, {force: true});
+              }
+            }
+          }
         },
       },
     ],
