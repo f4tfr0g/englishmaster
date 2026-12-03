@@ -926,5 +926,67 @@ ${cleanOrigExp ? `【基础解析参考】${cleanOrigExp}` : ''}`,
     }
   }
 
+  // POST /api/zhongkao150/translate
+  if (pathname === '/api/zhongkao150/translate' && request.method === 'POST') {
+    try {
+      const body = (await request.json().catch(() => ({}))) as {
+        passageId?: string;
+        title?: string;
+        passageType?: string;
+        paragraphs?: unknown[];
+        preferredProvider?: ProviderChoice;
+      };
+
+      const cleanId = String(body.passageId ?? '').trim().slice(0, 80);
+      const cleanTitle = String(body.title ?? '').trim().slice(0, 140);
+      const cleanType = String(body.passageType ?? '').trim().slice(0, 40);
+      const cleanParagraphs = Array.isArray(body.paragraphs)
+        ? body.paragraphs
+            .slice(0, 40)
+            .map((p) => String(p ?? '').trim().slice(0, 1800))
+            .filter(Boolean)
+        : [];
+
+      if (cleanParagraphs.length === 0) {
+        return jsonResponse({ error: '请提供需要翻译的英文语篇段落。' }, 400);
+      }
+
+      const numberedInput = cleanParagraphs
+        .map((text, idx) => `[段落 ${idx + 1}]\n${text}`)
+        .join('\n\n');
+
+      const { data: parsed, providerLabel } = await callStructuredEdgeAi<{
+        translations?: string[];
+      }>(env, {
+        preferredProvider: body.preferredProvider,
+        systemInstruction:
+          '你是一位资深中国初中英语与中考教研翻译专家。请将输入的英文中考语篇逐段准确翻译为通顺、自然、忠实原文的简体中文参考译文。严格要求：1) 返回的 translations 数组长度和顺序必须与输入段落完全一一对应；2) 若英文段落中含有编号填空标记（如 ___1___、___1___(spend)、s___2___），请在中文译文的对应语义位置保留“(1) ____”样式的空位标记，切勿直接填入或泄露答案词；3) 不要添加额外解释或段落编号前缀。',
+        prompt: `题型：${cleanType || '中考阅读/完形语篇'}\n标题：${cleanTitle || cleanId}\n共 ${cleanParagraphs.length} 段，请逐段输出中文参考译文：\n\n${numberedInput}`,
+        jsonShapeHint: JSON.stringify({
+          translations: cleanParagraphs.map((_, idx) => `第${idx + 1}段中文参考译文`),
+        }),
+      });
+
+      const rawList = Array.isArray(parsed?.translations)
+        ? parsed.translations.map((item) => String(item ?? '').trim())
+        : [];
+
+      if (rawList.length === 0 || rawList.every((t) => !t)) {
+        return jsonResponse({ error: '参考译文生成为空，请稍后重试。' }, 502);
+      }
+
+      const aligned = cleanParagraphs.map((_, idx) => rawList[idx] ?? '');
+      return jsonResponse({
+        passageId: cleanId,
+        translations: aligned,
+        providerLabel,
+        cached: false,
+      });
+    } catch (err: unknown) {
+      const { status, message } = formatAiError(err, '生成参考译文失败');
+      return jsonResponse({ error: message }, status);
+    }
+  }
+
   return jsonResponse({ error: `Unknown API route: ${pathname}` }, 404);
 };
