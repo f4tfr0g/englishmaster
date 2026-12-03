@@ -66,25 +66,58 @@ interface LoadedZhongkao150Bundle {
 let cachedBundle: LoadedZhongkao150Bundle | null = null;
 let pendingBundlePromise: Promise<LoadedZhongkao150Bundle> | null = null;
 
+function isValidMarkdownPayload(text: string): boolean {
+  const trimmed = text.trimStart();
+  if (!trimmed) return false;
+  // Cloudflare Pages / SPA rewrites return index.html with HTTP 200 when a static asset is missing
+  if (/^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) {
+    return false;
+  }
+  return trimmed.length > 200;
+}
+
+async function fetchMarkdownFallback(url: string, label: string): Promise<string> {
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`无法加载${label}（HTTP ${res.status}）`);
+  }
+  const text = await res.text();
+  if (!isValidMarkdownPayload(text)) {
+    throw new Error(`${label}路径未命中静态资源（返回了网页 HTML），请检查部署产物是否完整`);
+  }
+  return text;
+}
+
+async function loadZhongkao150MarkdownSources(): Promise<[string, string]> {
+  try {
+    const [questionMod, answerMod] = await Promise.all([
+      import('../data/zhongkao150/questions.md?raw'),
+      import('../data/zhongkao150/answers.md?raw'),
+    ]);
+    const questionMd = typeof questionMod.default === 'string' ? questionMod.default : '';
+    const answerMd = typeof answerMod.default === 'string' ? answerMod.default : '';
+    if (isValidMarkdownPayload(questionMd) && isValidMarkdownPayload(answerMd)) {
+      return [questionMd, answerMd];
+    }
+  } catch {
+    // Fall through to static asset fetch fallback
+  }
+
+  return Promise.all([
+    fetchMarkdownFallback(ZHONGKAO_150_ASSET_URL, '试题文件'),
+    fetchMarkdownFallback(ZHONGKAO_150_ANSWER_ASSET_URL, '答案解析文件'),
+  ]);
+}
+
 async function loadZhongkao150Bundle(): Promise<LoadedZhongkao150Bundle> {
   if (cachedBundle) return cachedBundle;
   if (!pendingBundlePromise) {
-    pendingBundlePromise = Promise.all([
-      fetch(ZHONGKAO_150_ASSET_URL).then((res) => {
-        if (!res.ok) {
-          throw new Error(`无法加载试题文件（HTTP ${res.status}）`);
-        }
-        return res.text();
-      }),
-      fetch(ZHONGKAO_150_ANSWER_ASSET_URL).then((res) => {
-        if (!res.ok) {
-          throw new Error(`无法加载答案解析文件（HTTP ${res.status}）`);
-        }
-        return res.text();
-      }),
-    ])
+    pendingBundlePromise = loadZhongkao150MarkdownSources()
       .then(([questionMd, answerMd]) => {
         const dataset = parseZhongkao150Markdown(questionMd);
+        if (dataset.passages.length === 0) {
+          throw new Error('题库解析结果为空，请确认 2027 中考 150 篇题库数据已正确打包');
+        }
         const answerKeys = parseZhongkao150AnswersMarkdown(answerMd, dataset.passages);
         const bundle: LoadedZhongkao150Bundle = { dataset, answerKeys };
         cachedBundle = bundle;
