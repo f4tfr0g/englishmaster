@@ -1,6 +1,6 @@
 # English Master Builder — 初中英语智能学习与中考复习系统
 
-本系统是一套基于现代 Web 技术（TypeScript + React + Tailwind CSS + JSON 数据分离 + SVG 教学动画 + Canvas 可视化 + IndexedDB / LocalStorage 本地持久化）构建的**初中七至九年级英语互动学习与中考复习平台**。
+本系统是一套基于现代 Web 技术（TypeScript + React + Tailwind CSS + JSON 数据分离 + SVG 教学动画 + Canvas 可视化 + IndexedDB / LocalStorage 本地持久化）构建的**初中七至九年级英语互动学习与中考复习平台**。o
 
 ## 核心架构与第一阶段交付范围
 
