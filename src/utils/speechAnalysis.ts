@@ -9,15 +9,33 @@ export interface ProsodyMarker {
   hasDeviation: boolean;
 }
 
+export interface ProsodyWordSegment {
+  word: string;
+  cleanWord: string;
+  index: number;
+  startPct: number;
+  endPct: number;
+  centerPct: number;
+  isContentStress: boolean;
+  expectedPitchRole: 'high_stress' | 'mid_link' | 'rising_tail' | 'falling_tail';
+}
+
 export interface WaveformComparisonResult {
   referenceEnvelope: number[]; // 0..1, 64 bins
   userEnvelope: number[]; // 0..1, 64 bins
   referencePitch: number[]; // 0..1 normalized pitch curve, 64 bins
   userPitch: number[]; // 0..1 normalized pitch curve, 64 bins
+  userPitchHzSeries: Array<number | null>; // 64 bins in Hz when real F0 measured
   rhythmMatchPct: number;
   stressAccuracyPct: number;
+  intonationAccuracyPct: number;
+  avgPitchHz: number | null;
+  pitchRangeHz: number | null;
+  expectedTailDirection: 'rising' | 'falling';
+  detectedTailDirection: 'rising' | 'falling' | 'flat';
   intonationNoteZh: string;
   markers: ProsodyMarker[];
+  wordSegments: ProsodyWordSegment[];
 }
 
 const FUNCTION_WORDS = new Set([
@@ -25,6 +43,162 @@ const FUNCTION_WORDS = new Set([
   'with', 'by', 'from', 'and', 'or', 'but', 'my', 'your', 'his', 'her', 'its', 'our', 'their',
   'i', 'you', 'he', 'she', 'it', 'we', 'they', 'do', 'does', 'did', 'can', 'will', 'would',
 ]);
+
+/**
+ * Estimates fundamental frequency F0 (Hz) from a time-domain audio frame using
+ * normalized autocorrelation within the human speech range (75 Hz - 420 Hz).
+ * Returns null if the frame is silence or lacks periodic voicing.
+ */
+export function estimatePitchHzFromTimeDomain(
+  samples: ArrayLike<number>,
+  sampleRate = 44100,
+): number | null {
+  const len = samples.length;
+  if (len < 64 || sampleRate <= 0) return null;
+
+  let rmsSq = 0;
+  for (let i = 0; i < len; i++) {
+    const v = samples[i];
+    rmsSq += v * v;
+  }
+  const rms = Math.sqrt(rmsSq / len);
+  if (rms < 0.015) return null;
+
+  const minLag = Math.max(8, Math.floor(sampleRate / 420));
+  const maxLag = Math.min(Math.floor(len / 2), Math.floor(sampleRate / 75));
+  if (maxLag <= minLag) return null;
+
+  let bestLag = -1;
+  let bestCorr = 0;
+  const correlations = new Float64Array(maxLag + 1);
+
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    let cross = 0;
+    let normA = 0;
+    let normB = 0;
+    const limit = len - lag;
+    for (let i = 0; i < limit; i++) {
+      const a = samples[i];
+      const b = samples[i + lag];
+      cross += a * b;
+      normA += a * a;
+      normB += b * b;
+    }
+    const denom = Math.sqrt(normA * normB);
+    const corr = denom > 1e-9 ? cross / denom : 0;
+    correlations[lag] = corr;
+    if (corr > bestCorr) {
+      bestCorr = corr;
+      bestLag = lag;
+    }
+  }
+
+  // Require strong periodicity to avoid noise/fricative false pitch detection
+  if (bestLag === -1 || bestCorr < 0.42) return null;
+
+  // Pick the first local peak that reaches >= 85% of bestCorr so sub-harmonic lags (2T, 3T)
+  // never cause octave/third-subharmonic drops.
+  const threshold = Math.max(0.42, bestCorr * 0.85);
+  let selectedLag = bestLag;
+  for (let lag = minLag + 1; lag < maxLag; lag++) {
+    const cur = correlations[lag];
+    if (cur >= threshold && cur >= correlations[lag - 1] && cur >= correlations[lag + 1]) {
+      selectedLag = lag;
+      break;
+    }
+  }
+
+  // Parabolic interpolation around selectedLag for sub-sample accuracy
+  let refinedLag = selectedLag;
+  if (selectedLag > minLag && selectedLag < maxLag) {
+    const left = correlations[selectedLag - 1];
+    const center = correlations[selectedLag];
+    const right = correlations[selectedLag + 1];
+    const denom = 2 * (2 * center - left - right);
+    if (Math.abs(denom) > 1e-9) {
+      const shift = (right - left) / denom;
+      if (Math.abs(shift) < 1) {
+        refinedLag = selectedLag + shift;
+      }
+    }
+  }
+
+  const hz = sampleRate / refinedLag;
+  if (!Number.isFinite(hz) || hz < 70 || hz > 450) return null;
+  return Math.round(hz * 10) / 10;
+}
+
+/**
+ * Normalizes raw pitch F0 (Hz) into 0.12..0.95 relative to a speaker's baseline Hz
+ * (semitone-like ratio scaling) so male, female, and teen voices align on the same contour scale.
+ */
+export function normalizePitchHz(hz: number, baselineHz = 165): number {
+  const safeBase = Math.max(75, Math.min(350, baselineHz));
+  const safeHz = Math.max(65, Math.min(450, hz));
+  const semitones = 12 * Math.log2(safeHz / safeBase);
+  // Map roughly -8..+8 semitones around baseline onto 0.14..0.94 (baseline ~= 0.52)
+  const norm = 0.52 + (semitones / 16) * 0.78;
+  return Math.max(0.12, Math.min(0.95, Math.round(norm * 1000) / 1000));
+}
+
+/**
+ * Builds word-level X-axis alignment segments so students can see exact stressed words
+ * and sentence-final intonation targets aligned beneath the waveform & pitch curve.
+ */
+export function buildProsodyWordSegments(
+  sentenceEn: string,
+  bins = 64,
+): {
+  wordSegments: ProsodyWordSegment[];
+  isRisingQuestion: boolean;
+} {
+  const rawTokens = sentenceEn.trim().split(/\s+/).filter(Boolean);
+  const trimmed = sentenceEn.trim();
+  const isQuestion = trimmed.endsWith('?');
+  const isWhQuestion = /^(what|where|when|who|why|how|which)\b/i.test(trimmed);
+  const isRisingQuestion = isQuestion && !isWhQuestion;
+
+  if (rawTokens.length === 0) {
+    return { wordSegments: [], isRisingQuestion };
+  }
+
+  // Weight longer words slightly wider on the horizontal timeline for realistic visual pacing
+  const weights = rawTokens.map((t) => Math.max(2, Math.min(10, t.replace(/[^a-zA-Z]/g, '').length + 1)));
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+
+  let acc = 0;
+  const wordSegments: ProsodyWordSegment[] = rawTokens.map((token, idx) => {
+    const cleanWord = token.replace(/[^\w'-]/g, '').toLowerCase();
+    const isLast = idx === rawTokens.length - 1;
+    const isContentStress = !FUNCTION_WORDS.has(cleanWord) && cleanWord.length >= 3;
+    const startPct = (acc / totalWeight) * 100;
+    acc += weights[idx];
+    const endPct = (acc / totalWeight) * 100;
+    const centerPct = (startPct + endPct) / 2;
+
+    let expectedPitchRole: ProsodyWordSegment['expectedPitchRole'] = isContentStress
+      ? 'high_stress'
+      : 'mid_link';
+    if (isLast) {
+      expectedPitchRole = isRisingQuestion ? 'rising_tail' : 'falling_tail';
+    }
+
+    return {
+      word: token,
+      cleanWord,
+      index: idx,
+      startPct: Math.round(startPct * 10) / 10,
+      endPct: Math.round(endPct * 10) / 10,
+      centerPct: Math.max(3, Math.min(97, Math.round(centerPct * 10) / 10)),
+      isContentStress,
+      expectedPitchRole,
+    };
+  });
+
+  // Keep `bins` referenced nicely for future bin-level alignment compatibility
+  void bins;
+  return { wordSegments, isRisingQuestion };
+}
 
 /**
  * Generates a deterministic reference amplitude envelope and pitch contour
@@ -35,35 +209,28 @@ export function generateReferenceProsody(sentenceEn: string, bins = 64): {
   pitch: number[];
   stressedWordIndices: { bin: number; word: string }[];
   isRisingQuestion: boolean;
+  wordSegments: ProsodyWordSegment[];
 } {
-  const cleanWords = sentenceEn
-    .replace(/[^\w'\s?-]/g, '')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  const wordCount = Math.max(1, cleanWords.length);
-  const trimmed = sentenceEn.trim();
-  const isQuestion = trimmed.endsWith('?');
-  const isWhQuestion = /^(what|where|when|who|why|how|which)\b/i.test(trimmed);
-  const isRisingQuestion = isQuestion && !isWhQuestion;
+  const { wordSegments, isRisingQuestion } = buildProsodyWordSegments(sentenceEn, bins);
+  const wordCount = Math.max(1, wordSegments.length);
 
   const envelope = new Array<number>(bins).fill(0.12);
   const pitch = new Array<number>(bins).fill(0.45);
   const stressedWordIndices: { bin: number; word: string }[] = [];
 
-  cleanWords.forEach((rawWord, idx) => {
-    const clean = rawWord.replace(/[?]/g, '').toLowerCase();
-    const isContent = !FUNCTION_WORDS.has(clean) && clean.length >= 3;
+  wordSegments.forEach((seg) => {
+    const clean = seg.cleanWord;
+    const isContent = seg.isContentStress;
     const centerBin = Math.min(
       bins - 3,
-      Math.max(2, Math.round(((idx + 0.5) / wordCount) * (bins - 4)) + 2),
+      Math.max(2, Math.round((seg.centerPct / 100) * (bins - 1))),
     );
     const peakAmp = isContent ? 0.78 + ((clean.length % 3) * 0.06) : 0.36;
-    const peakPitch = isContent ? 0.68 : 0.44;
-    const spread = Math.max(2, Math.round(bins / (wordCount * 2.2)));
+    const peakPitch = isContent ? 0.72 : 0.44;
+    const spread = Math.max(2, Math.round(bins / (wordCount * 2.1)));
 
-    if (isContent && stressedWordIndices.length < 4) {
-      stressedWordIndices.push({ bin: centerBin, word: rawWord.replace(/[?]/g, '') });
+    if (isContent && stressedWordIndices.length < 5) {
+      stressedWordIndices.push({ bin: centerBin, word: seg.word.replace(/[?.,!]/g, '') });
     }
 
     for (let b = Math.max(0, centerBin - spread * 2); b <= Math.min(bins - 1, centerBin + spread * 2); b++) {
@@ -74,27 +241,103 @@ export function generateReferenceProsody(sentenceEn: string, bins = 64): {
     }
   });
 
-  // Apply sentence-final intonation contour (last 20% of bins)
+  // Apply sentence-final intonation contour (last 22% of bins)
   const tailStart = Math.floor(bins * 0.78);
   for (let b = tailStart; b < bins; b++) {
     const t = (b - tailStart) / Math.max(1, bins - 1 - tailStart);
     if (isRisingQuestion) {
-      pitch[b] = Math.min(0.94, 0.48 + t * 0.4);
+      pitch[b] = Math.min(0.94, 0.46 + t * 0.44);
     } else {
-      pitch[b] = Math.max(0.2, pitch[b] * (1 - t * 0.45));
+      pitch[b] = Math.max(0.18, pitch[b] * (1 - t * 0.52));
     }
   }
 
-  return { envelope, pitch, stressedWordIndices, isRisingQuestion };
+  return { envelope, pitch, stressedWordIndices, isRisingQuestion, wordSegments };
+}
+
+function resampleNullablePitchBins(
+  rawPitchHz: Array<number | null>,
+  bins: number,
+): {
+  normalized: number[] | null;
+  hzBins: Array<number | null>;
+  avgPitchHz: number | null;
+  pitchRangeHz: number | null;
+} {
+  const validHz = rawPitchHz.filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
+  if (validHz.length < 3) {
+    return {
+      normalized: null,
+      hzBins: new Array<number | null>(bins).fill(null),
+      avgPitchHz: null,
+      pitchRangeHz: null,
+    };
+  }
+
+  const sorted = [...validHz].sort((a, b) => a - b);
+  const medianHz = sorted[Math.floor(sorted.length / 2)];
+  const avgPitchHz = Math.round(validHz.reduce((s, v) => s + v, 0) / validHz.length);
+  const pitchRangeHz = Math.round(sorted[sorted.length - 1] - sorted[0]);
+
+  const hzBins: Array<number | null> = new Array<number | null>(bins).fill(null);
+  for (let i = 0; i < bins; i++) {
+    const start = Math.floor((i / bins) * rawPitchHz.length);
+    const end = Math.max(start + 1, Math.floor(((i + 1) / bins) * rawPitchHz.length));
+    let sum = 0;
+    let count = 0;
+    for (let j = start; j < Math.min(rawPitchHz.length, end); j++) {
+      const val = rawPitchHz[j];
+      if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+        sum += val;
+        count += 1;
+      }
+    }
+    hzBins[i] = count > 0 ? Math.round((sum / count) * 10) / 10 : null;
+  }
+
+  // Smoothly interpolate unvoiced gaps for a continuous visual intonation curve
+  const filledHz = new Array<number>(bins).fill(medianHz);
+  let lastKnownIdx = -1;
+  for (let i = 0; i < bins; i++) {
+    const cur = hzBins[i];
+    if (cur !== null) {
+      if (lastKnownIdx === -1) {
+        for (let k = 0; k <= i; k++) filledHz[k] = cur;
+      } else {
+        const span = i - lastKnownIdx;
+        const startVal = filledHz[lastKnownIdx];
+        for (let k = 1; k <= span; k++) {
+          filledHz[lastKnownIdx + k] = startVal + ((cur - startVal) * k) / span;
+        }
+      }
+      lastKnownIdx = i;
+    }
+  }
+  if (lastKnownIdx !== -1 && lastKnownIdx < bins - 1) {
+    const tailVal = filledHz[lastKnownIdx];
+    for (let k = lastKnownIdx + 1; k < bins; k++) {
+      filledHz[k] = tailVal;
+    }
+  }
+
+  const normalized = filledHz.map((hz, i) => {
+    const prev = filledHz[Math.max(0, i - 1)];
+    const next = filledHz[Math.min(bins - 1, i + 1)];
+    return normalizePitchHz((prev + hz * 2 + next) / 4, medianHz);
+  });
+
+  return { normalized, hzBins, avgPitchHz, pitchRangeHz };
 }
 
 /**
- * Resamples raw recorded RMS amplitude samples into 64 normalized bins and overlays
- * them against the standard reference prosody, flagging stress and intonation deviations.
+ * Resamples raw recorded RMS amplitude samples (and optional measured F0 pitch samples in Hz)
+ * into 64 normalized bins and overlays them against standard reference prosody,
+ * flagging word stress and sentence-final intonation deviations.
  */
 export function compareWaveformsAndProsody(
   sentenceEn: string,
   rawUserSamples: number[],
+  rawUserPitchHz?: Array<number | null>,
 ): WaveformComparisonResult {
   const bins = 64;
   const ref = generateReferenceProsody(sentenceEn, bins);
@@ -115,33 +358,43 @@ export function compareWaveformsAndProsody(
     }
   }
 
-  // Approximate user pitch contour smoothly from local energy slope & peak height
-  const userPitch = userEnvelope.map((val, i) => {
-    const prev = userEnvelope[Math.max(0, i - 1)];
-    const next = userEnvelope[Math.min(bins - 1, i + 1)];
-    const smooth = (prev + val * 2 + next) / 4;
-    return Math.min(0.94, Math.max(0.18, 0.24 + smooth * 0.68));
-  });
+  // Prefer real autocorrelation-derived F0 pitch contour when available; fallback to smoothed energy contour
+  const realPitch = rawUserPitchHz ? resampleNullablePitchBins(rawUserPitchHz, bins) : null;
+  const userPitch =
+    realPitch?.normalized ??
+    userEnvelope.map((val, i) => {
+      const prev = userEnvelope[Math.max(0, i - 1)];
+      const next = userEnvelope[Math.min(bins - 1, i + 1)];
+      const smooth = (prev + val * 2 + next) / 4;
+      return Math.min(0.94, Math.max(0.18, 0.24 + smooth * 0.68));
+    });
 
-  // Compute rhythm correlation
+  // Compute rhythm/envelope correlation
   let diffSum = 0;
+  let pitchDiffSum = 0;
   for (let i = 0; i < bins; i++) {
     diffSum += Math.abs(ref.envelope[i] - userEnvelope[i]);
+    pitchDiffSum += Math.abs(ref.pitch[i] - userPitch[i]);
   }
   const rhythmMatchPct = Math.max(42, Math.min(99, Math.round((1 - diffSum / bins) * 100)));
 
-  // Check each stressed word for stress deviation
+  // Check each stressed word for stress deviation (combining amplitude peak + pitch lift)
   const markers: ProsodyMarker[] = [];
   let stressHits = 0;
   for (const sw of ref.stressedWordIndices) {
     const windowStart = Math.max(0, sw.bin - 3);
     const windowEnd = Math.min(bins - 1, sw.bin + 3);
     let userLocalMax = 0;
+    let userLocalPitchMax = 0;
     for (let b = windowStart; b <= windowEnd; b++) {
       if (userEnvelope[b] > userLocalMax) userLocalMax = userEnvelope[b];
+      if (userPitch[b] > userLocalPitchMax) userLocalPitchMax = userPitch[b];
     }
     const refPeak = ref.envelope[sw.bin];
-    const deviation = Math.abs(refPeak - userLocalMax) > 0.24;
+    const refPitchPeak = ref.pitch[sw.bin];
+    const ampDeviation = Math.abs(refPeak - userLocalMax) > 0.24;
+    const pitchTooFlat = realPitch?.normalized ? refPitchPeak - userLocalPitchMax > 0.22 : false;
+    const deviation = ampDeviation || pitchTooFlat;
     if (!deviation) stressHits += 1;
 
     markers.push({
@@ -150,16 +403,21 @@ export function compareWaveformsAndProsody(
       kind: 'stress',
       label: deviation ? `重音偏弱: ${sw.word}` : `重音准确: ${sw.word}`,
       tipZh: deviation
-        ? `关键词 "${sw.word}" 音量/重读峰值低于标准参考，建议适当提高音高并拉长重读音节。`
-        : `关键词 "${sw.word}" 的重音位置与标准示范节奏吻合良好。`,
+        ? pitchTooFlat
+          ? `关键词 "${sw.word}" 音高起伏偏平，建议抬高主重音音调并放慢半拍突出重读。`
+          : `关键词 "${sw.word}" 音量/重读峰值低于标准参考，建议适当提高音高并拉长重读音节。`
+        : `关键词 "${sw.word}" 的重音位置与音高起伏吻合良好。`,
       hasDeviation: deviation,
     });
   }
 
   // Check sentence-final intonation deviation
-  const tailUserSlope = userPitch[bins - 2] - userPitch[bins - 10];
+  const tailUserSlope = userPitch[bins - 2] - userPitch[bins - 11];
   const expectedRising = ref.isRisingQuestion;
-  const intonationDeviated = expectedRising ? tailUserSlope < 0.04 : tailUserSlope > 0.08;
+  const expectedTailDirection: 'rising' | 'falling' = expectedRising ? 'rising' : 'falling';
+  const detectedTailDirection: 'rising' | 'falling' | 'flat' =
+    tailUserSlope >= 0.045 ? 'rising' : tailUserSlope <= -0.045 ? 'falling' : 'flat';
+  const intonationDeviated = expectedRising ? tailUserSlope < 0.04 : tailUserSlope > 0.06;
 
   markers.push({
     positionPct: 92,
@@ -174,9 +432,9 @@ export function compareWaveformsAndProsody(
         : '句尾降调吻合 ↘',
     tipZh: intonationDeviated
       ? expectedRising
-        ? '一般疑问句句尾建议使用升调（↗），请听一遍标准示范再尝试。'
+        ? '一般疑问句句尾建议使用升调（↗），请跟随蓝色标准曲线在末尾抬高音高。'
         : '陈述句或特殊疑问句句尾宜采用自然降调（↘），避免句尾上扬显得犹豫。'
-      : '句尾语调走势与标准朗读基本一致！',
+      : '句尾语调走势与标准朗读曲线基本一致！',
     hasDeviation: intonationDeviated,
   });
 
@@ -185,22 +443,80 @@ export function compareWaveformsAndProsody(
       ? Math.round((stressHits / ref.stressedWordIndices.length) * 100)
       : rhythmMatchPct;
 
+  const basePitchMatch = Math.max(40, Math.min(98, Math.round((1 - pitchDiffSum / bins) * 100)));
+  const intonationAccuracyPct = intonationDeviated
+    ? Math.max(38, Math.min(76, basePitchMatch - 16))
+    : Math.max(72, Math.min(99, basePitchMatch + 6));
+
   const intonationNoteZh = intonationDeviated
     ? expectedRising
-      ? '检测到句尾升调不够明显，建议在最后一个实词处抬高音调。'
-      : '检测到句尾能量偏高，建议在句末自然收尾降调。'
-    : '整体重音节奏与句尾语调表现自然，继续保持！';
+      ? '音调对比显示句尾升调（↗）不足，建议在最后一个实词重读音节处明显抬高音高。'
+      : '音调对比显示句末音高偏高或未顺利降调（↘），建议在末尾词收低声调自然收尾。'
+    : '实测音调曲线与标准重音起伏、句尾语调走向高度吻合，节奏感很棒！';
 
   return {
     referenceEnvelope: ref.envelope,
     userEnvelope,
     referencePitch: ref.pitch,
     userPitch,
+    userPitchHzSeries: realPitch?.hzBins ?? new Array<number | null>(bins).fill(null),
     rhythmMatchPct,
     stressAccuracyPct,
+    intonationAccuracyPct,
+    avgPitchHz: realPitch?.avgPitchHz ?? null,
+    pitchRangeHz: realPitch?.pitchRangeHz ?? null,
+    expectedTailDirection,
+    detectedTailDirection,
     intonationNoteZh,
     markers,
+    wordSegments: ref.wordSegments,
   };
+}
+
+/**
+ * Generates deterministic simulated RMS + F0 (Hz) samples for offline demo/practice
+ * so students without a microphone can compare a typical flat/wrong-tail mistake curve
+ * versus a well-matched intonation curve on any sentence.
+ */
+export function generateSimulatedUserSamples(
+  sentenceEn: string,
+  profile: 'deviation' | 'matched',
+  bins = 64,
+): { rmsSamples: number[]; pitchHzSamples: number[] } {
+  const ref = generateReferenceProsody(sentenceEn, bins);
+  const baseHz = 175;
+
+  const rmsSamples = ref.envelope.map((val, idx) => {
+    if (profile === 'matched') {
+      const slightJitter = Math.sin(idx * 0.5) * 0.04;
+      return Math.max(0.08, Math.min(0.96, val * 0.96 + slightJitter));
+    }
+    // Deviation profile: flatten middle stress peaks & boost wrong tail
+    const flattened = 0.28 + (val - 0.28) * 0.42;
+    const tailBoost = idx > bins * 0.78 && !ref.isRisingQuestion ? 0.25 : 0;
+    return Math.max(0.08, Math.min(0.95, flattened + tailBoost + Math.sin(idx * 0.4) * 0.05));
+  });
+
+  const pitchHzSamples = ref.pitch.map((p, idx) => {
+    let targetNorm = p;
+    if (profile === 'matched') {
+      targetNorm = Math.max(0.15, Math.min(0.94, p + Math.sin(idx * 0.35) * 0.03));
+    } else {
+      // Flatten stress lift and invert the tail intonation direction
+      const t = idx >= Math.floor(bins * 0.78) ? (idx - Math.floor(bins * 0.78)) / Math.max(1, bins * 0.22) : 0;
+      const flatBase = 0.46 + (p - 0.5) * 0.22;
+      if (t > 0) {
+        targetNorm = ref.isRisingQuestion ? 0.54 - t * 0.24 : 0.44 + t * 0.32;
+      } else {
+        targetNorm = flatBase;
+      }
+    }
+    // Inverse of normalizePitchHz around baseHz = 175
+    const semitones = ((targetNorm - 0.52) / 0.78) * 16;
+    return Math.round(baseHz * Math.pow(2, semitones / 12) * 10) / 10;
+  });
+
+  return { rmsSamples, pitchHzSamples };
 }
 
 export interface WordMatchDetail {

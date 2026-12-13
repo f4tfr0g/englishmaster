@@ -238,6 +238,32 @@ export function mergeImportedPayloads(
           sectionB: { ...prev.sectionB, ...(uPatch.sectionB ?? {}) },
           contentStatus: 'pilot_ready',
         });
+      } else if (uPatch.id && uPatch.title) {
+        unitsMap.set(uPatch.id, {
+          id: uPatch.id,
+          bookId: (uPatch.bookId ?? pkg.bookId) as BookId,
+          unitNumber: uPatch.unitNumber ?? '扩展单元',
+          title: uPatch.title,
+          page: uPatch.page ?? 1,
+          themeZh: uPatch.themeZh ?? uPatch.title,
+          objectives: uPatch.objectives ?? [],
+          sectionA: {
+            guidingQuestion: uPatch.sectionA?.guidingQuestion ?? '',
+            listening: uPatch.sectionA?.listening ?? '',
+            speaking: uPatch.sectionA?.speaking ?? '',
+            ...uPatch.sectionA,
+          },
+          sectionB: {
+            guidingQuestion: uPatch.sectionB?.guidingQuestion ?? '',
+            reading: uPatch.sectionB?.reading ?? '',
+            writing: uPatch.sectionB?.writing ?? '',
+            ...uPatch.sectionB,
+          },
+          project: uPatch.project ?? '',
+          projectSteps: uPatch.projectSteps ?? [],
+          contentStatus: 'imported',
+          source: uPatch.source ?? '教师补充',
+        });
       }
     }
     for (const v of pkg.vocabulary ?? []) {

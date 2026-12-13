@@ -6,6 +6,13 @@ export { LearningProgressService } from './progress/learningProgressService';
 export { MistakeBankService } from './mistakes/mistakeBankService';
 export { DynamicTextbookContentLoader } from './content/dynamicContentLoader';
 export {
+  SUPPORTED_BOOK_IDS,
+  StandardTextbookDataBridge,
+  defaultTextbookDataBridge,
+  type ITextbookDataBridge,
+  type TextbookVolumeSlotStatus,
+} from './content/textbookDataInterface';
+export {
   QuestionTypeRegistry,
   clozeHandler,
   fillBlankHandler,

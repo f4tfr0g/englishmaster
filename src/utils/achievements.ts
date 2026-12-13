@@ -87,10 +87,10 @@ export function evaluateAchievements(input: AchievementInput): AchievementBadge[
   // Vocabulary hunter: >= 10 reviewed/mastered words
   const reviewedVocabCount = Object.values(vocabProgress).filter((v) => v.reviewCount > 0).length;
 
-  // Speaking pro: >= 3 speaking logs or sentence pronunciation attempts
+  // Speaking pro: >= 3 speaking logs or sentence/paragraph pronunciation attempts
   const speakingCount =
     studyLogs.filter((l) => l.module === 'speaking').length +
-    pronunciationScores.filter((p) => p.targetType === 'sentence').length;
+    pronunciationScores.filter((p) => p.targetType === 'sentence' || p.targetType === 'paragraph').length;
 
   // Daily goal champion: max daily minutes >= dailyGoalMinutes
   const minutesByDay = new Map<string, number>();

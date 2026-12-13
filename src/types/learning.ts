@@ -466,6 +466,8 @@ export interface StudySessionLog {
 
 export type SpeechAccentPreference = 'en-US' | 'en-GB';
 
+export type ThemeMode = 'light' | 'dark' | 'eyecare';
+
 export interface UserSettings {
   currentBookId: BookId;
   dailyGoalMinutes: number;
@@ -476,6 +478,9 @@ export interface UserSettings {
   studentName: string;
   zhongkaoTargetDate?: string; // YYYY-MM-DD
   zhongkaoExamLabel?: string;
+  themeMode?: ThemeMode;
+  soundEffectsEnabled?: boolean;
+  comboAnimationsEnabled?: boolean;
 }
 
 export interface WritingRuleIssue {
@@ -502,9 +507,11 @@ export interface CurriculumImportPayload {
   listenings?: ListeningExercise[];
 }
 
+export type SpeechPracticeScope = 'sentence' | 'paragraph';
+
 export interface PronunciationScoreRecord {
   id: string;
-  targetType: 'phoneme' | 'sentence';
+  targetType: 'phoneme' | 'sentence' | 'paragraph';
   targetLabel: string;
   spokenText: string;
   score: number; // 0-100
@@ -512,6 +519,43 @@ export interface PronunciationScoreRecord {
   feedbackZh: string;
   timestamp: number;
   dateKey: string;
+}
+
+export interface SpeechWordCorrection {
+  targetWord: string;
+  spokenWord: string;
+  status: 'correct' | 'mispronounced' | 'omitted' | 'extra';
+  ipa?: string;
+  issueZh: string;
+  tipZh: string;
+}
+
+export interface SpeechSentenceDiagnostic {
+  sentenceEn: string;
+  score: number; // 0-100
+  status: 'good' | 'fair' | 'needs_work';
+  correctionZh: string;
+}
+
+export interface SpeechAiCorrectionReport {
+  mode: SpeechPracticeScope;
+  recognizedText: string;
+  recognitionSource: string;
+  overallScore: number; // 0-100
+  gradeLevel: string;
+  dimensions: {
+    accuracy: number; // 发音准确度 0-100
+    fluency: number; // 朗读流畅度 0-100
+    integrity: number; // 内容完整度 0-100
+    intonation: number; // 语调与重音节奏 0-100
+  };
+  wordCorrections: SpeechWordCorrection[];
+  sentenceFeedback: SpeechSentenceDiagnostic[];
+  fluencyNoteZh: string;
+  intonationNoteZh: string;
+  summaryZh: string;
+  actionableTips: string[];
+  providerLabel: string;
 }
 
 export interface WritingCoherenceFix {

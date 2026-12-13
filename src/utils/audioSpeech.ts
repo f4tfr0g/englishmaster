@@ -1,4 +1,5 @@
 import type { SpeechAccentPreference } from '../types/learning';
+import { resolveMorphemeSpeechTarget, type MorphemeRole } from './vocabMorphology';
 
 export interface SpeechPlaybackResult {
   ok: boolean;
@@ -253,3 +254,15 @@ export function stopEnglishSpeech(): void {
     }
   }
 }
+
+export function speakMorphemeSegment(
+  part: string,
+  role?: MorphemeRole,
+  baseRate = 0.95,
+  options?: SpeechPlaybackOptions,
+): SpeechPlaybackResult {
+  const target = resolveMorphemeSpeechTarget(part, role);
+  const adjustedRate = Math.max(0.55, Math.min(1.4, baseRate * target.rateMultiplier));
+  return speakEnglishText(target.spokenText, adjustedRate, undefined, options);
+}
+

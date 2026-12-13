@@ -307,3 +307,153 @@ export function generateZhongkaoReviewPlan(
     sevenDaySchedule,
   };
 }
+
+export type KnowledgeMasteryFeedback =
+  | '掌握'
+  | '模糊'
+  | '遗忘'
+  | 'mastered'
+  | 'vague'
+  | 'forgotten';
+
+export interface KnowledgeReviewScheduleInput {
+  knowledgeId: string;
+  feedback: KnowledgeMasteryFeedback;
+  /** 当前所处艾宾浩斯巩固阶段 0..5（默认 0） */
+  currentStage?: number;
+  /** 当前难度调节因子 1.3..2.8（默认 2.5） */
+  easeFactor?: number;
+  /** 连续掌握次数（默认 0） */
+  streak?: number;
+  /** 历史遗忘/答错累计次数（默认 0） */
+  forgetCount?: number;
+  /** 中考考纲权重 1..5（默认 3） */
+  examWeight?: number;
+  /** 距中考剩余天数（可选，用于考前压缩封顶复习间隔） */
+  daysUntilExam?: number;
+  /** 当前参考时间戳 ms（默认 Date.now()） */
+  nowMs?: number;
+}
+
+export interface KnowledgeReviewScheduleResult {
+  knowledgeId: string;
+  normalizedFeedback: '掌握' | '模糊' | '遗忘';
+  /** 更新后的复习优先级得分 (0..100，分值越高越优先) */
+  updatedPriority: number;
+  priorityTier: 'P0-紧急重学' | 'P1-重点巩固' | 'P2-常规推进' | 'P3-考前保持';
+  /** 推荐下一次复习时间（Epoch 毫秒） */
+  recommendedReviewAt: number;
+  /** 推荐下一次复习时间（ISO 字符串） */
+  recommendedReviewIso: string;
+  /** 推荐复习间隔（天数，遗忘场景小于 1 天表示当天内短间隔强化） */
+  recommendedIntervalDays: number;
+  /** 易读推荐时间描述 */
+  recommendedTimeLabelZh: string;
+  nextStage: number;
+  updatedEaseFactor: number;
+  updatedStreak: number;
+  updatedForgetCount: number;
+  rationaleZh: string;
+}
+
+const EBBINGHAUS_STAGE_DAYS = [1, 2, 4, 7, 15, 30] as const;
+
+function normalizeMasteryFeedback(
+  feedback: KnowledgeMasteryFeedback,
+): '掌握' | '模糊' | '遗忘' {
+  if (feedback === '掌握' || feedback === 'mastered') return '掌握';
+  if (feedback === '模糊' || feedback === 'vague') return '模糊';
+  return '遗忘';
+}
+
+/**
+ * 智能复习调度核心函数：
+ * 根据学生对单知识点的反馈（掌握 / 模糊 / 遗忘），融合艾宾浩斯遗忘阶梯、SM-2 记忆因子、
+ * 历史遗忘惩罚与中考考纲权重，动态计算更新后的复习优先级与下一次推荐学习时间。
+ */
+export function scheduleKnowledgeReview(
+  input: KnowledgeReviewScheduleInput,
+): KnowledgeReviewScheduleResult {
+  const nowMs = input.nowMs ?? Date.now();
+  const normalized = normalizeMasteryFeedback(input.feedback);
+  const currentStage = Math.max(0, Math.min(5, Math.round(input.currentStage ?? 0)));
+  const currentEase = Math.max(1.3, Math.min(2.8, input.easeFactor ?? 2.5));
+  const currentStreak = Math.max(0, Math.round(input.streak ?? 0));
+  const currentForgetCount = Math.max(0, Math.round(input.forgetCount ?? 0));
+  const examWeight = Math.max(1, Math.min(5, Math.round(input.examWeight ?? 3)));
+  const examBonus = (examWeight - 1) * 2.5; // 0..10
+
+  let nextStage = currentStage;
+  let updatedEaseFactor = currentEase;
+  let updatedStreak = currentStreak;
+  let updatedForgetCount = currentForgetCount;
+  let intervalDays = 1;
+  let basePriority = 50;
+  let timeLabelZh = '1 天后巩固复习';
+  let rationaleZh = '';
+
+  if (normalized === '遗忘') {
+    nextStage = 0;
+    updatedStreak = 0;
+    updatedForgetCount = currentForgetCount + 1;
+    updatedEaseFactor = Number(Math.max(1.3, currentEase - 0.25).toFixed(2));
+    // 当天内 12 小时或短间隔快速召回，防止记忆彻底流失
+    intervalDays = 0.5;
+    basePriority = Math.min(100, 82 + updatedForgetCount * 4 + examBonus);
+    timeLabelZh = '12 小时内立即巩固（高优重练）';
+    rationaleZh = `检测到知识点已遗忘（累计遗忘 ${updatedForgetCount} 次），记忆阶段重置为第 0 阶并提升至 P0 紧急队列。`;
+  } else if (normalized === '模糊') {
+    nextStage = currentStage > 1 ? currentStage - 1 : 0;
+    updatedStreak = 0;
+    updatedEaseFactor = Number(Math.max(1.5, currentEase - 0.1).toFixed(2));
+    intervalDays = nextStage === 0 ? 1 : 2;
+    basePriority = Math.min(92, 62 + currentForgetCount * 3 + examBonus);
+    timeLabelZh = `${intervalDays} 天后针对性辨析巩固`;
+    rationaleZh = `知识点掌握尚模糊，回退至第 ${nextStage} 阶并安排 ${intervalDays} 天内短周期二次验证。`;
+  } else {
+    nextStage = Math.min(5, currentStage + 1);
+    updatedStreak = currentStreak + 1;
+    updatedEaseFactor = Number(Math.min(2.8, currentEase + 0.08).toFixed(2));
+    const baseDays = EBBINGHAUS_STAGE_DAYS[nextStage];
+    const scaledDays = Math.round(baseDays * (updatedEaseFactor / 2.5));
+    intervalDays = Math.max(1, scaledDays);
+
+    if (typeof input.daysUntilExam === 'number' && input.daysUntilExam > 0) {
+      const sprintCap = Math.max(1, Math.floor(input.daysUntilExam * 0.45));
+      intervalDays = Math.min(intervalDays, sprintCap);
+    }
+
+    basePriority = Math.max(12, 42 - nextStage * 5 - updatedStreak * 2 + examBonus * 0.5);
+    timeLabelZh = `${intervalDays} 天后抗遗忘抽查`;
+    rationaleZh = `知识点已掌握（连续掌握 ${updatedStreak} 次），推进至第 ${nextStage} 阶，间隔拉长至 ${intervalDays} 天。`;
+  }
+
+  const updatedPriority = Number(Math.max(0, Math.min(100, basePriority)).toFixed(1));
+  const priorityTier: KnowledgeReviewScheduleResult['priorityTier'] =
+    updatedPriority >= 80
+      ? 'P0-紧急重学'
+      : updatedPriority >= 60
+        ? 'P1-重点巩固'
+        : updatedPriority >= 35
+          ? 'P2-常规推进'
+          : 'P3-考前保持';
+
+  const recommendedReviewAt = Math.round(nowMs + intervalDays * 86_400_000);
+
+  return {
+    knowledgeId: input.knowledgeId,
+    normalizedFeedback: normalized,
+    updatedPriority,
+    priorityTier,
+    recommendedReviewAt,
+    recommendedReviewIso: new Date(recommendedReviewAt).toISOString(),
+    recommendedIntervalDays: intervalDays,
+    recommendedTimeLabelZh: timeLabelZh,
+    nextStage,
+    updatedEaseFactor,
+    updatedStreak,
+    updatedForgetCount,
+    rationaleZh,
+  };
+}
+

@@ -52,6 +52,9 @@ export const DEFAULT_SETTINGS: UserSettings = {
   ttsVoiceURI: '',
   showPhoneticUs: true,
   studentName: '同学',
+  themeMode: 'light',
+  soundEffectsEnabled: true,
+  comboAnimationsEnabled: true,
 };
 
 export function createEmptyLearningState(): PersistedLearningState {
@@ -76,9 +79,19 @@ export function createEmptyLearningState(): PersistedLearningState {
   };
 }
 
-export function loadUserSettings(): UserSettings {
+function isDefaultStudentScope(studentId?: string): boolean {
+  return !studentId || studentId === 'stu_guest_default';
+}
+
+function scopedStorageKey(baseKey: string, studentId?: string): string {
+  if (isDefaultStudentScope(studentId)) return baseKey;
+  const safeId = String(studentId).replace(/[^A-Za-z0-9_-]/g, '_');
+  return `${baseKey}__${safeId}`;
+}
+
+export function loadUserSettings(studentId?: string): UserSettings {
   try {
-    const raw = localStorage.getItem(SETTINGS_LS_KEY);
+    const raw = localStorage.getItem(scopedStorageKey(SETTINGS_LS_KEY, studentId));
     if (!raw) return { ...DEFAULT_SETTINGS };
     return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<UserSettings>) };
   } catch {
@@ -86,9 +99,9 @@ export function loadUserSettings(): UserSettings {
   }
 }
 
-export function saveUserSettings(settings: UserSettings): void {
+export function saveUserSettings(settings: UserSettings, studentId?: string): void {
   try {
-    localStorage.setItem(SETTINGS_LS_KEY, JSON.stringify(settings));
+    localStorage.setItem(scopedStorageKey(SETTINGS_LS_KEY, studentId), JSON.stringify(settings));
   } catch {
     // Ignore storage quota errors gracefully
   }
@@ -112,13 +125,16 @@ function openDatabase(): Promise<IDBDatabase> {
   });
 }
 
-export async function loadLearningState(): Promise<PersistedLearningState> {
+export async function loadLearningState(studentId?: string): Promise<PersistedLearningState> {
+  const idbKey = scopedStorageKey(IDB_STATE_KEY, studentId);
+  const lsKey = scopedStorageKey(STATE_LS_FALLBACK_KEY, studentId);
+
   try {
     const db = await openDatabase();
     const result = await new Promise<PersistedLearningState | undefined>((resolve, reject) => {
       const tx = db.transaction(IDB_STORE, 'readonly');
       const store = tx.objectStore(IDB_STORE);
-      const req = store.get(IDB_STATE_KEY);
+      const req = store.get(idbKey);
       req.onsuccess = () => resolve(req.result as PersistedLearningState | undefined);
       req.onerror = () => reject(req.error);
     });
@@ -131,7 +147,7 @@ export async function loadLearningState(): Promise<PersistedLearningState> {
   }
 
   try {
-    const raw = localStorage.getItem(STATE_LS_FALLBACK_KEY);
+    const raw = localStorage.getItem(lsKey);
     if (raw) {
       return { ...createEmptyLearningState(), ...(JSON.parse(raw) as Partial<PersistedLearningState>) };
     }
@@ -142,14 +158,19 @@ export async function loadLearningState(): Promise<PersistedLearningState> {
   return createEmptyLearningState();
 }
 
-export async function saveLearningState(state: PersistedLearningState): Promise<boolean> {
+export async function saveLearningState(
+  state: PersistedLearningState,
+  studentId?: string,
+): Promise<boolean> {
+  const idbKey = scopedStorageKey(IDB_STATE_KEY, studentId);
+  const lsKey = scopedStorageKey(STATE_LS_FALLBACK_KEY, studentId);
   let savedToIdb = false;
   try {
     const db = await openDatabase();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(IDB_STORE, 'readwrite');
       const store = tx.objectStore(IDB_STORE);
-      const req = store.put(state, IDB_STATE_KEY);
+      const req = store.put(state, idbKey);
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error);
     });
@@ -160,7 +181,7 @@ export async function saveLearningState(state: PersistedLearningState): Promise<
   }
 
   try {
-    localStorage.setItem(STATE_LS_FALLBACK_KEY, JSON.stringify(state));
+    localStorage.setItem(lsKey, JSON.stringify(state));
   } catch {
     // Ignore
   }
