@@ -13,6 +13,8 @@ import type {
   QuizQuestion,
   ReadingArticle,
   SpeakingAiEvaluation,
+  SpeechAiCorrectionReport,
+  SpeechPracticeScope,
   WritingAiEvaluation,
 } from './src/types/learning';
 import {
@@ -22,6 +24,10 @@ import {
   type AiChatHistoryItem,
   type AiTutorGeminiModel,
 } from './src/utils/aiTutorConfig';
+import {
+  normalizeAiSpeechAssessmentResponse,
+  splitEnglishSentences,
+} from './src/utils/speakingAiAssessment';
 import { createCoreApiRouter } from './src/core/api/coreApiServer';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -431,7 +437,7 @@ function normalizeGeneratedReadings(
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '10mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -747,6 +753,198 @@ async function startServer() {
       res.json(result);
     } catch (err: unknown) {
       const { status, message } = formatAiError(err, 'AI 口语评估失败');
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 3b. AI Sentence & Paragraph Speech Recognition, Word/Sentence Error Correction & 100-Point Scoring
+  app.post('/api/speaking/ai-assess', async (req, res) => {
+    try {
+      const targetText =
+        typeof req.body?.targetText === 'string' ? req.body.targetText.trim().slice(0, 2500) : '';
+      const rawSpokenText =
+        typeof req.body?.spokenText === 'string' ? req.body.spokenText.trim().slice(0, 2500) : '';
+      const rawAudioBase64 =
+        typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+      const rawAudioMimeType =
+        typeof req.body?.audioMimeType === 'string' ? req.body.audioMimeType.trim() : 'audio/webm';
+      const scenarioTitle = String(req.body?.scenarioTitle ?? '英语句段朗读评测').slice(0, 120);
+      const preferredProvider = req.body?.preferredProvider as ProviderChoice | undefined;
+
+      if (!targetText) {
+        res.status(400).json({ error: '缺少标准朗读文本，请先选择或输入需要跟读的句子或段落。' });
+        return;
+      }
+
+      const targetSentences = splitEnglishSentences(targetText);
+      const mode: SpeechPracticeScope =
+        req.body?.mode === 'paragraph' || (req.body?.mode !== 'sentence' && targetSentences.length > 1)
+          ? 'paragraph'
+          : 'sentence';
+
+      let recognizedText = rawSpokenText;
+      let recognitionSource = rawSpokenText ? 'Web Speech 实时识别文本' : '';
+
+      // Step 1: When recorded audio is provided, transcribe verbatim via Gemini 3.5 Transcribe
+      if (rawAudioBase64) {
+        const cleanBase64 = rawAudioBase64.replace(/^data:audio\/[a-zA-Z0-9.+-]+;base64,/, '');
+        if (!cleanBase64 || cleanBase64.length > 12 * 1024 * 1024) {
+          res.status(400).json({ error: '音频数据为空或体积过大，请缩短单次录音时长（建议 60 秒以内）。' });
+          return;
+        }
+
+        const safeMimeType = /^audio\/[a-zA-Z0-9.+-]+$/.test(rawAudioMimeType.split(';')[0])
+          ? rawAudioMimeType.split(';')[0]
+          : 'audio/webm';
+
+        const geminiKey = getGeminiApiKey();
+        if (geminiKey) {
+          try {
+            const ai = createGeminiClient(geminiKey);
+            const transcribeResp = await ai.models.generateContent({
+              model: 'gemini-3.5-transcribe',
+              contents: {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: safeMimeType,
+                      data: cleanBase64,
+                    },
+                  },
+                  {
+                    text: [
+                      'Transcribe the Chinese middle-school student reading English aloud verbatim.',
+                      'Important: preserve actual spoken words faithfully without silently auto-correcting mispronounced or omitted words.',
+                      `Reference context (do not copy missing words): "${targetText.slice(0, 400)}"`,
+                      'Return ONLY the plain English transcript text.',
+                    ].join('\n'),
+                  },
+                ],
+              },
+            });
+            const transcribed = (transcribeResp.text ?? '').trim();
+            if (transcribed) {
+              recognizedText = transcribed;
+              recognitionSource = 'Gemini 3.5 Transcribe 语音识别';
+            }
+          } catch (transcribeErr) {
+            if (!recognizedText) {
+              throw transcribeErr;
+            }
+          }
+        } else if (!recognizedText) {
+          res.status(401).json({
+            error:
+              '录音音频转写需要有效的 GEMINI_API_KEY。请在 Settings > Secrets 配置密钥，或使用浏览器实时语音识别/手动输入识别文本后再评测。',
+          });
+          return;
+        }
+      }
+
+      if (!recognizedText) {
+        res.status(400).json({
+          error: '未能识别到有效英文朗读文本，请靠近麦克风清晰朗读后重试，或先输入文本进行比对纠错。',
+        });
+        return;
+      }
+
+      const numberedSentences = targetSentences
+        .map((s, idx) => `${idx + 1}. ${s}`)
+        .join('\n');
+
+      const prompt = [
+        `Assess a Chinese junior high school student's English pronunciation and reading performance (${mode === 'paragraph' ? 'Paragraph Reading' : 'Sentence Reading'}) on a 100-point scale.`,
+        `Practice Title: ${scenarioTitle}`,
+        `Target ${mode === 'paragraph' ? 'Paragraph' : 'Sentence'}:\n"""\n${targetText}\n"""`,
+        numberedSentences ? `Target Sentences Breakdown (${targetSentences.length}):\n${numberedSentences}` : '',
+        `Recognized Spoken Transcript (${recognitionSource}):\n"""\n${recognizedText}\n"""`,
+        'Evaluation instructions:',
+        '- Grade strictly and constructively on a 0-100 scale (`overallScore`) plus 4 sub-scores (`accuracy`, `fluency`, `integrity`, `intonation` each 0-100).',
+        '- For `wordCorrections`, focus ONLY on mispronounced, omitted, extra, or key difficult words (max 12 items), providing accurate IPA and specific Chinese mouth-shape/phoneme/ending tips.',
+        '- For `sentenceFeedback`, output ONE diagnostic entry per target sentence in the exact order above with `sentenceEn`, `score` (0-100), and `correctionZh`.',
+        '- Provide concise Chinese `fluencyNoteZh`, `intonationNoteZh`, `summaryZh`, and 2-4 `actionableTips`.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const { data, providerLabel } = await callStructuredAi<Record<string, unknown>>({
+        systemInstruction:
+          'You are a senior Chinese Zhongkao (中考) English speaking examiner and phonetics coach. Diagnose pronunciation errors accurately at both word and sentence levels, give IPA phonetic references, and write encouraging, concrete Chinese feedback.',
+        prompt,
+        preferredProvider,
+        geminiSchema: {
+          type: Type.OBJECT,
+          properties: {
+            overallScore: { type: Type.NUMBER },
+            gradeLevel: { type: Type.STRING },
+            dimensions: {
+              type: Type.OBJECT,
+              properties: {
+                accuracy: { type: Type.NUMBER },
+                fluency: { type: Type.NUMBER },
+                integrity: { type: Type.NUMBER },
+                intonation: { type: Type.NUMBER },
+              },
+              required: ['accuracy', 'fluency', 'integrity', 'intonation'],
+            },
+            wordCorrections: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  targetWord: { type: Type.STRING },
+                  spokenWord: { type: Type.STRING },
+                  status: { type: Type.STRING },
+                  ipa: { type: Type.STRING },
+                  issueZh: { type: Type.STRING },
+                  tipZh: { type: Type.STRING },
+                },
+                required: ['targetWord', 'spokenWord', 'status', 'issueZh', 'tipZh'],
+              },
+            },
+            sentenceFeedback: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  sentenceEn: { type: Type.STRING },
+                  score: { type: Type.NUMBER },
+                  correctionZh: { type: Type.STRING },
+                },
+                required: ['sentenceEn', 'score', 'correctionZh'],
+              },
+            },
+            fluencyNoteZh: { type: Type.STRING },
+            intonationNoteZh: { type: Type.STRING },
+            summaryZh: { type: Type.STRING },
+            actionableTips: { type: Type.ARRAY, items: { type: Type.STRING } },
+          },
+          required: [
+            'overallScore',
+            'gradeLevel',
+            'dimensions',
+            'wordCorrections',
+            'sentenceFeedback',
+            'fluencyNoteZh',
+            'intonationNoteZh',
+            'summaryZh',
+            'actionableTips',
+          ],
+        },
+      });
+
+      const report: SpeechAiCorrectionReport = normalizeAiSpeechAssessmentResponse({
+        raw: data,
+        targetText,
+        recognizedText,
+        scope: mode,
+        providerLabel,
+        recognitionSource: recognitionSource || 'AI 语音评测',
+      });
+
+      res.json(report);
+    } catch (err: unknown) {
+      const { status, message } = formatAiError(err, 'AI 语音识别与纠错打分失败');
       res.status(status).json({ error: message });
     }
   });
@@ -1368,6 +1566,94 @@ ${cleanOrigExp ? `【基础解析参考】${cleanOrigExp}` : ''}`,
       });
     } catch (err: unknown) {
       const { status, message } = formatAiError(err, '生成参考译文失败');
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // Paragraph-by-paragraph Gemini translation endpoint for ReadingView (useTranslation hook)
+  app.post('/api/reading/translate', async (req, res) => {
+    try {
+      const {
+        articleId = '',
+        title = '',
+        paragraphs = [],
+      } = (req.body ?? {}) as {
+        articleId?: string;
+        title?: string;
+        paragraphs?: unknown[];
+      };
+
+      const cleanArticleId = String(articleId).trim().slice(0, 80);
+      const cleanTitle = String(title).trim().slice(0, 160);
+      const normalizedParagraphs: Array<{ id: string; text: string }> = Array.isArray(paragraphs)
+        ? paragraphs
+            .slice(0, 40)
+            .map((entry, idx) => {
+              if (typeof entry === 'string') {
+                return { id: `p-${idx + 1}`, text: entry.trim().slice(0, 1800) };
+              }
+              if (entry && typeof entry === 'object') {
+                const obj = entry as { id?: unknown; text?: unknown };
+                return {
+                  id: String(obj.id ?? `p-${idx + 1}`).trim().slice(0, 80),
+                  text: String(obj.text ?? '').trim().slice(0, 1800),
+                };
+              }
+              return { id: `p-${idx + 1}`, text: '' };
+            })
+            .filter((p) => Boolean(p.text))
+        : [];
+
+      if (normalizedParagraphs.length === 0) {
+        res.status(400).json({ error: '未能检测到可翻译的英文段落，请先选择阅读文章。' });
+        return;
+      }
+
+      const schema: Schema = {
+        type: Type.OBJECT,
+        properties: {
+          translations: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description:
+              '与输入英文段落顺序和数量完全一致的简体中文逐段精译数组（每个元素对应同一索引的英文段落）。',
+          },
+        },
+        required: ['translations'],
+      };
+
+      const numberedInput = normalizedParagraphs
+        .map((p, idx) => `[段落 ${idx + 1}]\n${p.text}`)
+        .join('\n\n');
+
+      const aiRes = await callStructuredAi<{ translations?: string[] }>({
+        systemInstruction:
+          '你是一位资深中国初中英语与中考阅读精讲专家。请将输入的英文阅读段落逐段准确翻译为自然流畅、忠实原意、符合中学生阅读习惯的简体中文参考译文。严格要求：1) 返回的 translations 数组长度和顺序必须与输入段落完全一一对应；2) 不要输出段落编号前缀、英文原文或额外说明。',
+        prompt: `文章标题：${cleanTitle || cleanArticleId || '初中英语阅读短文'}\n共 ${normalizedParagraphs.length} 个英文段落，请逐段输出中文参考译文：\n\n${numberedInput}`,
+        geminiSchema: schema,
+      });
+
+      const rawList = Array.isArray(aiRes.data?.translations)
+        ? aiRes.data.translations.map((item) => String(item ?? '').trim())
+        : [];
+
+      if (rawList.length === 0 || rawList.every((t) => !t)) {
+        res.status(502).json({ error: 'AI 逐段译文生成为空，请稍后重试。' });
+        return;
+      }
+
+      const aligned = normalizedParagraphs.map((p, idx) => ({
+        id: p.id,
+        textZh: rawList[idx] ?? '',
+      }));
+
+      res.json({
+        articleId: cleanArticleId,
+        translations: aligned,
+        providerLabel: aiRes.providerLabel,
+      });
+    } catch (err: unknown) {
+      const { status, message } = formatAiError(err, 'AI 逐段精译暂不可用');
       res.status(status).json({ error: message });
     }
   });
