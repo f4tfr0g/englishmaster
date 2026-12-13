@@ -988,5 +988,82 @@ ${cleanOrigExp ? `【基础解析参考】${cleanOrigExp}` : ''}`,
     }
   }
 
+  // POST /api/reading/translate (ReadingView useTranslation paragraph-by-paragraph Gemini translation)
+  if (pathname === '/api/reading/translate' && request.method === 'POST') {
+    try {
+      const reqBody = body as {
+        articleId?: string;
+        title?: string;
+        paragraphs?: unknown[];
+        preferredProvider?: ProviderChoice;
+      };
+
+      const cleanArticleId = String(reqBody.articleId ?? '').trim().slice(0, 80);
+      const cleanTitle = String(reqBody.title ?? '').trim().slice(0, 160);
+      const normalizedParagraphs: Array<{ id: string; text: string }> = Array.isArray(
+        reqBody.paragraphs,
+      )
+        ? reqBody.paragraphs
+            .slice(0, 40)
+            .map((entry, idx) => {
+              if (typeof entry === 'string') {
+                return { id: `p-${idx + 1}`, text: entry.trim().slice(0, 1800) };
+              }
+              if (entry && typeof entry === 'object') {
+                const obj = entry as { id?: unknown; text?: unknown };
+                return {
+                  id: String(obj.id ?? `p-${idx + 1}`).trim().slice(0, 80),
+                  text: String(obj.text ?? '').trim().slice(0, 1800),
+                };
+              }
+              return { id: `p-${idx + 1}`, text: '' };
+            })
+            .filter((p) => Boolean(p.text))
+        : [];
+
+      if (normalizedParagraphs.length === 0) {
+        return jsonResponse({ error: '未能检测到可翻译的英文段落，请先选择阅读文章。' }, 400);
+      }
+
+      const numberedInput = normalizedParagraphs
+        .map((p, idx) => `[段落 ${idx + 1}]\n${p.text}`)
+        .join('\n\n');
+
+      const { data: parsed, providerLabel } = await callStructuredEdgeAi<{
+        translations?: string[];
+      }>(env, {
+        preferredProvider: reqBody.preferredProvider,
+        systemInstruction:
+          '你是一位资深中国初中英语与中考阅读精讲专家。请将输入的英文阅读段落逐段准确翻译为自然流畅、忠实原意、符合中学生阅读习惯的简体中文参考译文。严格要求：1) 返回的 translations 数组长度和顺序必须与输入段落完全一一对应；2) 不要输出段落编号前缀、英文原文或额外说明。',
+        prompt: `文章标题：${cleanTitle || cleanArticleId || '初中英语阅读短文'}\n共 ${normalizedParagraphs.length} 个英文段落，请逐段输出中文参考译文：\n\n${numberedInput}`,
+        jsonShapeHint: JSON.stringify({
+          translations: normalizedParagraphs.map((_, idx) => `第${idx + 1}段中文参考译文`),
+        }),
+      });
+
+      const rawList = Array.isArray(parsed?.translations)
+        ? parsed.translations.map((item) => String(item ?? '').trim())
+        : [];
+
+      if (rawList.length === 0 || rawList.every((t) => !t)) {
+        return jsonResponse({ error: 'AI 逐段译文生成为空，请稍后重试。' }, 502);
+      }
+
+      const aligned = normalizedParagraphs.map((p, idx) => ({
+        id: p.id,
+        textZh: rawList[idx] ?? '',
+      }));
+
+      return jsonResponse({
+        articleId: cleanArticleId,
+        translations: aligned,
+        providerLabel,
+      });
+    } catch (err: unknown) {
+      const { status, message } = formatAiError(err, 'AI 逐段精译暂不可用');
+      return jsonResponse({ error: message }, status);
+    }
+  }
+
   return jsonResponse({ error: `Unknown API route: ${pathname}` }, 404);
 };
