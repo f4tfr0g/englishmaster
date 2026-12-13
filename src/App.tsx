@@ -36,6 +36,12 @@ import {
   type PerformanceSignal,
 } from './engine/knowledgeMastery';
 import { setPreferredSpeechAccent, setPreferredSpeechVoiceURI } from './utils/audioSpeech';
+import {
+  applyDocumentTheme,
+  normalizeThemeMode,
+  readStoredPreferredNightVariant,
+  toggleNightThemeMode,
+} from './utils/theme';
 import { AppShell } from './components/AppShell';
 import { DashboardView } from './components/DashboardView';
 import { CurriculumView } from './components/CurriculumView';
@@ -54,41 +60,112 @@ import { ZhongkaoView } from './components/ZhongkaoView';
 import { AiTutorChatView } from './components/AiTutorChatView';
 import { SystemArchitectureHubView } from './components/SystemArchitectureHubView';
 import { SettingsView } from './components/SettingsView';
+import { AuthAccountModal } from './components/AuthAccountModal';
+import {
+  BrowserLocalStorageDriver,
+  StudentUserService,
+  type StudentGradeLevel,
+  type StudentSession,
+  type StudentUserProfile,
+} from './core';
+import { buildHashFromRoute, parseRouteFromHash } from './utils/appRouter';
 
 export default function App() {
+  const authService = useMemo(() => new StudentUserService(new BrowserLocalStorageDriver()), []);
+  const initialRoute = useMemo(
+    () => parseRouteFromHash(typeof window !== 'undefined' ? window.location.hash : ''),
+    [],
+  );
+  const [studentSession, setStudentSession] = useState<StudentSession | null>(null);
+  const [registeredStudents, setRegisteredStudents] = useState<StudentUserProfile[]>([]);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+
   const [settings, setSettings] = useState<UserSettings>(() => loadUserSettings());
   const [learningState, setLearningState] = useState<PersistedLearningState>(() =>
     createEmptyLearningState(),
   );
   const [hydrated, setHydrated] = useState(false);
 
-  const [activeSection, setActiveSection] = useState<NavSectionId>('dashboard');
-  const [selectedBookId, setSelectedBookId] = useState<BookId>(settings.currentBookId);
-  const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
+  const [activeSection, setActiveSection] = useState<NavSectionId>(initialRoute.section);
+  const [selectedBookId, setSelectedBookId] = useState<BookId>(
+    initialRoute.bookId ?? settings.currentBookId,
+  );
+  const [selectedUnitId, setSelectedUnitId] = useState<string | null>(initialRoute.unitId ?? null);
+  const [selectedGrammarId, setSelectedGrammarId] = useState<string | null>(null);
+  const [grammarJumpNonce, setGrammarJumpNonce] = useState(0);
   const [quizPreset, setQuizPreset] = useState<QuizLaunchPreset | null>(null);
   const [vocabLaunchPreset, setVocabLaunchPreset] = useState<VocabLaunchPreset | null>(null);
 
+  const activeStudentId = studentSession?.student.studentId;
+
   useEffect(() => {
     let mounted = true;
-    loadLearningState().then((loaded) => {
-      if (!mounted) return;
-      setLearningState(loaded);
-      setHydrated(true);
-    });
+    Promise.all([authService.getCurrentSession(), authService.listRegisteredStudents()]).then(
+      async ([session, students]) => {
+        if (!mounted) return;
+        const sid = session?.student.studentId;
+        const loadedSettings = loadUserSettings(sid);
+        const syncedSettings: UserSettings = session
+          ? {
+              ...loadedSettings,
+              studentName: session.student.displayName || loadedSettings.studentName,
+              currentBookId: (session.student.currentBookId as BookId) || loadedSettings.currentBookId,
+              dailyGoalMinutes: session.student.dailyGoalMinutes || loadedSettings.dailyGoalMinutes,
+            }
+          : loadedSettings;
+        const loadedState = await loadLearningState(sid);
+        if (!mounted) return;
+        setStudentSession(session);
+        setRegisteredStudents(students);
+        setSettings(syncedSettings);
+        if (!initialRoute.bookId) {
+          setSelectedBookId(syncedSettings.currentBookId);
+        }
+        setLearningState(loadedState);
+        setHydrated(true);
+      },
+    );
     return () => {
       mounted = false;
     };
+  }, [authService, initialRoute.bookId]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!window.location.hash || window.location.hash === '#/' || window.location.hash === '#') {
+      const canonical = buildHashFromRoute(activeSection, {
+        bookId: activeSection === 'curriculum' ? selectedBookId : undefined,
+        unitId: activeSection === 'curriculum' ? selectedUnitId : undefined,
+      });
+      window.history.replaceState(null, '', canonical);
+    }
+    const handleHashChange = () => {
+      const parsed = parseRouteFromHash(window.location.hash);
+      setActiveSection(parsed.section);
+      if (parsed.bookId) setSelectedBookId(parsed.bookId);
+      if (parsed.unitId !== undefined) setSelectedUnitId(parsed.unitId ?? null);
+      if (parsed.section !== 'quiz') setQuizPreset(null);
+      if (parsed.section !== 'vocabulary') setVocabLaunchPreset(null);
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
   useEffect(() => {
     if (!hydrated) return;
-    saveLearningState(learningState);
-  }, [learningState, hydrated]);
+    saveLearningState(learningState, activeStudentId);
+  }, [learningState, hydrated, activeStudentId]);
 
   useEffect(() => {
     setPreferredSpeechVoiceURI(settings.ttsVoiceURI ?? '');
     setPreferredSpeechAccent(settings.ttsAccent ?? 'en-GB');
   }, [settings.ttsVoiceURI, settings.ttsAccent]);
+
+  const activeThemeMode = normalizeThemeMode(settings.themeMode);
+
+  useEffect(() => {
+    applyDocumentTheme(activeThemeMode);
+  }, [activeThemeMode]);
 
   const bundle = useMemo(() => {
     const base = getBaseBundle();
@@ -145,7 +222,71 @@ export default function App() {
   const handleUpdateSettings = (next: UserSettings) => {
     setSettings(next);
     setSelectedBookId(next.currentBookId);
-    saveUserSettings(next);
+    saveUserSettings(next, activeStudentId);
+    if (activeStudentId) {
+      authService
+        .updateProfile(activeStudentId, {
+          displayName: next.studentName,
+          currentBookId: next.currentBookId,
+          dailyGoalMinutes: next.dailyGoalMinutes,
+        })
+        .then(() => authService.listRegisteredStudents())
+        .then(setRegisteredStudents)
+        .catch(() => {
+          // Ignore sync mismatch if guest record wasn't persisted yet
+        });
+    }
+  };
+
+  const applyAuthenticatedSession = async (session: StudentSession | null) => {
+    const sid = session?.student.studentId;
+    const loadedSettings = loadUserSettings(sid);
+    const nextSettings: UserSettings = session
+      ? {
+          ...loadedSettings,
+          studentName: session.student.displayName,
+          currentBookId: (session.student.currentBookId as BookId) || loadedSettings.currentBookId,
+          dailyGoalMinutes: session.student.dailyGoalMinutes || loadedSettings.dailyGoalMinutes,
+        }
+      : loadedSettings;
+    saveUserSettings(nextSettings, sid);
+    const loadedState = await loadLearningState(sid);
+    const students = await authService.listRegisteredStudents();
+    setStudentSession(session);
+    setRegisteredStudents(students);
+    setSettings(nextSettings);
+    setSelectedBookId(nextSettings.currentBookId);
+    setSelectedUnitId(null);
+    setQuizPreset(null);
+    setVocabLaunchPreset(null);
+    setLearningState(loadedState);
+  };
+
+  const handleLoginStudent = async (username: string, password: string) => {
+    const session = await authService.login({ username, password });
+    await applyAuthenticatedSession(session);
+  };
+
+  const handleRegisterStudent = async (input: {
+    username: string;
+    displayName: string;
+    password: string;
+    gradeLevel: StudentGradeLevel;
+    currentBookId: BookId;
+    dailyGoalMinutes: number;
+  }) => {
+    const session = await authService.registerStudent(input);
+    await applyAuthenticatedSession(session);
+  };
+
+  const handleQuickGuestLogin = async () => {
+    const session = await authService.quickGuestLogin('体验同学');
+    await applyAuthenticatedSession(session);
+  };
+
+  const handleLogoutStudent = async () => {
+    await authService.logout();
+    await applyAuthenticatedSession(null);
   };
 
   const handleChangeCurrentBook = (bookId: BookId) => {
@@ -153,10 +294,31 @@ export default function App() {
     handleUpdateSettings(next);
   };
 
-  const handleNavigate = (section: NavSectionId) => {
+  const handleToggleNightTheme = () => {
+    const preferredNight = readStoredPreferredNightVariant();
+    const nextMode = toggleNightThemeMode(activeThemeMode, preferredNight);
+    handleUpdateSettings({ ...settings, themeMode: nextMode });
+  };
+
+  const syncBrowserHash = (
+    section: NavSectionId,
+    params?: { bookId?: BookId; unitId?: string | null },
+  ) => {
+    if (typeof window === 'undefined') return;
+    const nextHash = buildHashFromRoute(section, params);
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
+    }
+  };
+
+  const handleNavigate = (
+    section: NavSectionId,
+    routeParams?: { bookId?: BookId; unitId?: string | null },
+  ) => {
     setActiveSection(section);
     if (section !== 'quiz') setQuizPreset(null);
     if (section !== 'vocabulary') setVocabLaunchPreset(null);
+    syncBrowserHash(section, routeParams);
     setLearningState((prev) => ({ ...prev, lastVisitedSection: section }));
   };
 
@@ -169,20 +331,37 @@ export default function App() {
       nonce: Date.now(),
     });
     setActiveSection('vocabulary');
+    syncBrowserHash('vocabulary');
     setLearningState((prev) => ({ ...prev, lastVisitedSection: 'vocabulary' }));
   };
 
   const handleOpenBook = (bookId: BookId) => {
     setSelectedBookId(bookId);
     setSelectedUnitId(null);
-    handleNavigate('curriculum');
+    handleNavigate('curriculum', { bookId });
   };
 
   const handleOpenUnit = (unitId: string) => {
     const unit = bundle.units.find((u) => u.id === unitId);
+    const targetBookId = unit?.bookId ?? selectedBookId;
     if (unit) setSelectedBookId(unit.bookId);
     setSelectedUnitId(unitId);
-    handleNavigate('curriculum');
+    handleNavigate('curriculum', { bookId: targetBookId, unitId });
+  };
+
+  const handleOpenGrammar = (grammarId: string) => {
+    setSelectedGrammarId(grammarId);
+    setGrammarJumpNonce((n) => n + 1);
+    handleNavigate('grammar');
+  };
+
+  const handleQuickJumpToVocabWord = (word: VocabularyWord) => {
+    handleOpenVocabReview({
+      mode: 'browse',
+      statusFilter: 'all',
+      sortMode: 'default',
+      wordId: word.id,
+    });
   };
 
   const handleUpdateUnitProgress = (unitId: string, patch: Partial<UnitProgressState>) => {
@@ -407,6 +586,7 @@ export default function App() {
   const handleLaunchPresetQuiz = (preset: QuizLaunchPreset) => {
     setQuizPreset({ ...preset });
     setActiveSection('quiz');
+    syncBrowserHash('quiz');
   };
 
   const handleImportTextbookPayload = (payload: CurriculumImportPayload) => {
@@ -448,7 +628,7 @@ export default function App() {
     restoredState: PersistedLearningState,
   ) => {
     setSettings(restoredSettings);
-    saveUserSettings(restoredSettings);
+    saveUserSettings(restoredSettings, activeStudentId);
     setSelectedBookId(restoredSettings.currentBookId);
     setLearningState(restoredState);
   };
@@ -456,9 +636,9 @@ export default function App() {
   const handleResetAllData = () => {
     const empty = createEmptyLearningState();
     setLearningState(empty);
-    saveLearningState(empty);
+    saveLearningState(empty, activeStudentId);
     setSettings(DEFAULT_SETTINGS);
-    saveUserSettings(DEFAULT_SETTINGS);
+    saveUserSettings(DEFAULT_SETTINGS, activeStudentId);
     setSelectedBookId(DEFAULT_SETTINGS.currentBookId);
     setSelectedUnitId(null);
   };
@@ -478,6 +658,14 @@ export default function App() {
       currentBookId={settings.currentBookId}
       books={bundle.books}
       onChangeBook={handleChangeCurrentBook}
+      themeMode={activeThemeMode}
+      onToggleTheme={handleToggleNightTheme}
+      activeStudent={studentSession?.student ?? null}
+      onOpenAuthModal={() => setAuthModalOpen(true)}
+      vocabulary={bundle.vocabulary}
+      grammar={bundle.grammar}
+      onSelectVocabWord={handleQuickJumpToVocabWord}
+      onSelectGrammarPoint={(point) => handleOpenGrammar(point.id)}
       onStartDailyQuiz={() =>
         handleLaunchPresetQuiz({
           mode: 'random',
@@ -508,11 +696,13 @@ export default function App() {
           quizAttempts={learningState.quizAttempts}
           studyLogs={learningState.studyLogs}
           pronunciationScores={learningState.pronunciationScores ?? []}
+          knowledgeMastery={learningState.knowledgeMastery ?? {}}
           savedStudyPlan={learningState.savedStudyPlan}
           onSaveStudyPlan={handleSaveStudyPlan}
           onNavigate={handleNavigate}
           onOpenBook={handleOpenBook}
           onOpenUnit={handleOpenUnit}
+          onOpenGrammar={handleOpenGrammar}
           onOpenVocabReview={handleOpenVocabReview}
           onRecordVocabReview={handleRecordVocabReview}
           onUpdateSettings={handleUpdateSettings}
@@ -529,13 +719,20 @@ export default function App() {
           selectedBookId={selectedBookId}
           selectedUnitId={selectedUnitId}
           unitProgress={learningState.unitProgress}
+          vocabProgress={learningState.vocabProgress}
           ttsRate={settings.ttsRate}
+          soundEffectsEnabled={settings.soundEffectsEnabled ?? true}
           onSelectBook={(id) => {
             setSelectedBookId(id);
             setSelectedUnitId(null);
+            syncBrowserHash('curriculum', { bookId: id });
           }}
-          onSelectUnit={setSelectedUnitId}
+          onSelectUnit={(unitId) => {
+            setSelectedUnitId(unitId);
+            syncBrowserHash('curriculum', { bookId: selectedBookId, unitId });
+          }}
           onUpdateUnitProgress={handleUpdateUnitProgress}
+          onRecordVocabReview={handleRecordVocabReview}
           onStartUnitQuiz={(unitId) => {
             const u = bundle.units.find((item) => item.id === unitId);
             handleLaunchPresetQuiz({
@@ -556,6 +753,8 @@ export default function App() {
           vocabProgress={learningState.vocabProgress}
           showPhoneticUs={settings.showPhoneticUs}
           ttsRate={settings.ttsRate}
+          soundEffectsEnabled={settings.soundEffectsEnabled ?? true}
+          comboAnimationsEnabled={settings.comboAnimationsEnabled ?? true}
           launchPreset={vocabLaunchPreset}
           onRecordVocabReview={handleRecordVocabReview}
           onToggleFavorite={handleToggleVocabFavorite}
@@ -569,6 +768,8 @@ export default function App() {
           questions={bundle.questions}
           completedGrammarIds={learningState.completedGrammarIds}
           ttsRate={settings.ttsRate}
+          initialGrammarId={selectedGrammarId}
+          initialGrammarNonce={grammarJumpNonce}
           onMarkGrammarCompleted={handleMarkGrammarCompleted}
           onRecordQuestionResult={handleRecordSingleQuestion}
         />
@@ -605,6 +806,8 @@ export default function App() {
           vocabProgress={learningState.vocabProgress}
           completedListeningIds={learningState.completedListeningIds}
           ttsRate={settings.ttsRate}
+          soundEffectsEnabled={settings.soundEffectsEnabled}
+          comboAnimationsEnabled={settings.comboAnimationsEnabled}
           onMarkListeningCompleted={(id) =>
             setLearningState((prev) => ({
               ...prev,
@@ -683,6 +886,8 @@ export default function App() {
           phonemes={bundle.phonemes}
           speechFlow={bundle.speechFlow}
           ttsRate={settings.ttsRate}
+          soundEffectsEnabled={settings.soundEffectsEnabled ?? true}
+          comboAnimationsEnabled={settings.comboAnimationsEnabled ?? true}
           mistakes={learningState.mistakes}
           initialPreset={quizPreset}
           onCompleteQuiz={handleCompleteQuiz}
@@ -736,6 +941,7 @@ export default function App() {
       {activeSection === 'report' && (
         <ReportView
           studentName={settings.studentName}
+          dailyGoalMinutes={settings.dailyGoalMinutes}
           bundle={bundle}
           books={bundle.books}
           units={bundle.units}
@@ -760,8 +966,19 @@ export default function App() {
       {activeSection === 'zhongkao' && (
         <ZhongkaoView
           questions={bundle.questions}
+          vocabulary={bundle.vocabulary}
+          vocabProgress={learningState.vocabProgress}
+          books={bundle.books}
+          units={bundle.units}
+          grammar={bundle.grammar}
+          importedPayloads={learningState.importedPayloads}
+          currentBookId={settings.currentBookId}
+          ttsRate={settings.ttsRate}
           onNavigateModule={handleNavigate}
           onLaunchPresetQuiz={handleLaunchPresetQuiz}
+          onCompleteMockExam={handleCompleteQuiz}
+          onRecordVocabReview={handleRecordVocabReview}
+          onImportTextbookPayload={handleImportTextbookPayload}
         />
       )}
 
@@ -787,6 +1004,19 @@ export default function App() {
           onResetAllData={handleResetAllData}
         />
       )}
+
+      <AuthAccountModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        activeSession={studentSession}
+        registeredStudents={registeredStudents}
+        books={bundle.books}
+        onLogin={handleLoginStudent}
+        onRegister={handleRegisterStudent}
+        onQuickGuestLogin={handleQuickGuestLogin}
+        onSwitchStudentLogin={() => {}}
+        onLogout={handleLogoutStudent}
+      />
     </AppShell>
   );
 }
