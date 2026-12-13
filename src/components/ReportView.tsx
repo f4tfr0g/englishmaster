@@ -40,10 +40,12 @@ import { buildLast7DaysStudyData, computeStreakDays, type DailyStudyPoint } from
 import { PronunciationTrendD3 } from './PronunciationTrendD3';
 import { KnowledgeMasteryPanel } from './KnowledgeMasteryPanel';
 import { KnowledgeBubbleMapD3 } from './KnowledgeBubbleMapD3';
+import { WeeklyOverviewRechartsCard } from './WeeklyOverviewRechartsCard';
 import type { QuizLaunchPreset } from './UnifiedQuizView';
 
 interface ReportViewProps {
   studentName?: string;
+  dailyGoalMinutes?: number;
   bundle?: BaseCurriculumBundle;
   books: TextbookVolume[];
   units: CurriculumUnit[];
@@ -66,6 +68,7 @@ interface ReportViewProps {
 
 export const ReportView: React.FC<ReportViewProps> = ({
   studentName = '初中同学',
+  dailyGoalMinutes = 30,
   bundle,
   books,
   units,
@@ -461,6 +464,12 @@ export const ReportView: React.FC<ReportViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* 本周学习概览 (Recharts 7日学习时长趋势与学习强度分布) */}
+      <WeeklyOverviewRechartsCard
+        studyLogs={studyLogs}
+        dailyGoalMinutes={dailyGoalMinutes}
+      />
 
       {/* D3 Knowledge Mastery Bubble Map */}
       <KnowledgeBubbleMapD3

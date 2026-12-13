@@ -8,29 +8,32 @@ import {
   FileText,
   Languages,
   Loader2,
+  Pause,
+  Play,
   RotateCcw,
   Search,
   Square,
   Volume2,
   XCircle,
 } from 'lucide-react';
-import {
-  parseZhongkao150Markdown,
-  ZHONGKAO_150_ASSET_URL,
-  type Zhongkao150ContentBlock,
-  type Zhongkao150Dataset,
-  type Zhongkao150PartId,
-  type Zhongkao150Passage,
-  type Zhongkao150PassageType,
+import type {
+  Zhongkao150ContentBlock,
+  Zhongkao150PartId,
+  Zhongkao150Passage,
+  Zhongkao150PassageType,
 } from '../utils/zhongkao150Parser';
 import {
   gradeZhongkao150Passage,
-  parseZhongkao150AnswersMarkdown,
-  ZHONGKAO_150_ANSWER_ASSET_URL,
   type Zhongkao150GradeItem,
   type Zhongkao150GradeReport,
   type Zhongkao150PassageAnswerKey,
 } from '../utils/zhongkao150AnswerParser';
+import {
+  clearCachedZhongkao150Bundle,
+  getCachedZhongkao150Bundle,
+  loadZhongkao150Bundle,
+  type LoadedZhongkao150Bundle,
+} from '../utils/zhongkao150Loader';
 import {
   alignParagraphTranslations,
   extractPassageParagraphTexts,
@@ -39,7 +42,12 @@ import {
   saveCachedPassageTranslation,
 } from '../utils/zhongkao150Translation';
 import { ContextContent } from './ContextContent';
-import { speakEnglishText, stopEnglishSpeech } from '../utils/audioSpeech';
+import {
+  pauseEnglishSpeech,
+  resumeEnglishSpeech,
+  speakEnglishText,
+  stopEnglishSpeech,
+} from '../utils/audioSpeech';
 import type { QuizQuestion } from '../types/learning';
 
 const STORAGE_KEY = 'zk150_practice_progress_v1';
@@ -58,77 +66,6 @@ interface SavedProgressState {
   gradeScores: Record<string, SavedPassageScore>;
 }
 
-interface LoadedZhongkao150Bundle {
-  dataset: Zhongkao150Dataset;
-  answerKeys: Record<string, Zhongkao150PassageAnswerKey>;
-}
-
-let cachedBundle: LoadedZhongkao150Bundle | null = null;
-let pendingBundlePromise: Promise<LoadedZhongkao150Bundle> | null = null;
-
-function isValidMarkdownPayload(text: string): boolean {
-  const trimmed = text.trimStart();
-  if (!trimmed) return false;
-  // Cloudflare Pages / SPA rewrites return index.html with HTTP 200 when a static asset is missing
-  if (/^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) {
-    return false;
-  }
-  return trimmed.length > 200;
-}
-
-async function fetchMarkdownFallback(url: string, label: string): Promise<string> {
-  const res = await fetch(url);
-  if (!res.ok) {
-    throw new Error(`无法加载${label}（HTTP ${res.status}）`);
-  }
-  const text = await res.text();
-  if (!isValidMarkdownPayload(text)) {
-    throw new Error(`${label}路径未命中静态资源（返回了网页 HTML），请检查部署产物是否完整`);
-  }
-  return text;
-}
-
-async function loadZhongkao150MarkdownSources(): Promise<[string, string]> {
-  try {
-    const [questionMod, answerMod] = await Promise.all([
-      import('../data/zhongkao150/questions.md?raw'),
-      import('../data/zhongkao150/answers.md?raw'),
-    ]);
-    const questionMd = typeof questionMod.default === 'string' ? questionMod.default : '';
-    const answerMd = typeof answerMod.default === 'string' ? answerMod.default : '';
-    if (isValidMarkdownPayload(questionMd) && isValidMarkdownPayload(answerMd)) {
-      return [questionMd, answerMd];
-    }
-  } catch {
-    // Fall through to static asset fetch fallback
-  }
-
-  return Promise.all([
-    fetchMarkdownFallback(ZHONGKAO_150_ASSET_URL, '试题文件'),
-    fetchMarkdownFallback(ZHONGKAO_150_ANSWER_ASSET_URL, '答案解析文件'),
-  ]);
-}
-
-async function loadZhongkao150Bundle(): Promise<LoadedZhongkao150Bundle> {
-  if (cachedBundle) return cachedBundle;
-  if (!pendingBundlePromise) {
-    pendingBundlePromise = loadZhongkao150MarkdownSources()
-      .then(([questionMd, answerMd]) => {
-        const dataset = parseZhongkao150Markdown(questionMd);
-        if (dataset.passages.length === 0) {
-          throw new Error('题库解析结果为空，请确认 2027 中考 150 篇题库数据已正确打包');
-        }
-        const answerKeys = parseZhongkao150AnswersMarkdown(answerMd, dataset.passages);
-        const bundle: LoadedZhongkao150Bundle = { dataset, answerKeys };
-        cachedBundle = bundle;
-        return bundle;
-      })
-      .finally(() => {
-        pendingBundlePromise = null;
-      });
-  }
-  return pendingBundlePromise;
-}
 
 function loadSavedProgress(): SavedProgressState {
   try {
@@ -221,8 +158,10 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
   onBack,
   onLogStudy,
 }) => {
-  const [bundle, setBundle] = useState<LoadedZhongkao150Bundle | null>(cachedBundle);
-  const [loading, setLoading] = useState(!cachedBundle);
+  const [bundle, setBundle] = useState<LoadedZhongkao150Bundle | null>(() =>
+    getCachedZhongkao150Bundle(),
+  );
+  const [loading, setLoading] = useState(() => !getCachedZhongkao150Bundle());
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const dataset = bundle?.dataset ?? null;
@@ -250,7 +189,7 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
   const [showVocabNotes, setShowVocabNotes] = useState(false);
   const [activeBlankNum, setActiveBlankNum] = useState<number>(1);
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [isPlayingAudio, setIsPlayingAudio] = useState(false);
+  const [speechState, setSpeechState] = useState<'idle' | 'playing' | 'paused'>('idle');
   const [audioNotice, setAudioNotice] = useState<string | null>(null);
   const [showTranslation, setShowTranslation] = useState(false);
   const [translationMap, setTranslationMap] = useState<Record<string, string[]>>({});
@@ -262,8 +201,9 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
 
   useEffect(() => {
     let cancelled = false;
-    if (cachedBundle) {
-      setBundle(cachedBundle);
+    const existing = getCachedZhongkao150Bundle();
+    if (existing) {
+      setBundle(existing);
       setLoading(false);
       return;
     }
@@ -290,7 +230,17 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
   const stopAudio = () => {
     audioRunIdRef.current += 1;
     stopEnglishSpeech();
-    setIsPlayingAudio(false);
+    setSpeechState('idle');
+  };
+
+  const handleTogglePauseAudio = () => {
+    if (speechState === 'playing') {
+      pauseEnglishSpeech();
+      setSpeechState('paused');
+    } else if (speechState === 'paused') {
+      resumeEnglishSpeech();
+      setSpeechState('playing');
+    }
   };
 
   useEffect(() => {
@@ -357,7 +307,7 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
   };
 
   const handleRetryLoad = () => {
-    cachedBundle = null;
+    clearCachedZhongkao150Bundle();
     setLoading(true);
     setErrorMsg(null);
     loadZhongkao150Bundle()
@@ -375,18 +325,18 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
     stopAudio();
     const runId = audioRunIdRef.current;
     const cleanText = text.replace(/_{2,}\s*\d+\s*_{1,}/g, ' blank ');
-    setIsPlayingAudio(true);
+    setSpeechState('playing');
     setAudioNotice(null);
     const res = speakEnglishText(cleanText, ttsRate, undefined, {
       onEnd: () => {
-        if (audioRunIdRef.current === runId) setIsPlayingAudio(false);
+        if (audioRunIdRef.current === runId) setSpeechState('idle');
       },
       onError: () => {
-        if (audioRunIdRef.current === runId) setIsPlayingAudio(false);
+        if (audioRunIdRef.current === runId) setSpeechState('idle');
       },
     });
     if (!res.ok) {
-      setIsPlayingAudio(false);
+      setSpeechState('idle');
       setAudioNotice(res.reason ?? '当前浏览器不支持语音朗读，请直接阅读英文原文。');
     }
   };
@@ -394,17 +344,17 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
   const handleSpeakWord = (term: string) => {
     stopAudio();
     const runId = audioRunIdRef.current;
-    setIsPlayingAudio(true);
+    setSpeechState('playing');
     const res = speakEnglishText(term, ttsRate, undefined, {
       onEnd: () => {
-        if (audioRunIdRef.current === runId) setIsPlayingAudio(false);
+        if (audioRunIdRef.current === runId) setSpeechState('idle');
       },
       onError: () => {
-        if (audioRunIdRef.current === runId) setIsPlayingAudio(false);
+        if (audioRunIdRef.current === runId) setSpeechState('idle');
       },
     });
     if (!res.ok) {
-      setIsPlayingAudio(false);
+      setSpeechState('idle');
     }
   };
 
@@ -1036,24 +986,50 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
                     <span>完形填空语篇（点击文中空格即可切换选项）</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {!isPlayingAudio ? (
+                    {speechState === 'idle' ? (
                       <button
                         type="button"
+                        data-testid="zk150-audio-play-btn"
                         onClick={() => handleSpeakPassage(activePassage.paragraphs.join(' '))}
-                        className="px-3 py-1.5 text-xs font-medium text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                        className="px-3 py-1.5 text-xs font-medium text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                       >
-                        <Volume2 className="w-3.5 h-3.5" />
+                        <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>朗读全文</span>
                       </button>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={stopAudio}
-                        className="px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                      >
-                        <Square className="w-3.5 h-3.5" />
-                        <span>停止朗读</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          data-testid="zk150-audio-pause-btn"
+                          onClick={handleTogglePauseAudio}
+                          className={`px-3 py-1.5 text-xs font-medium rounded-lg border inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                            speechState === 'paused'
+                              ? 'text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100'
+                              : 'text-amber-700 bg-amber-50 border-amber-200 hover:bg-amber-100'
+                          }`}
+                        >
+                          {speechState === 'paused' ? (
+                            <>
+                              <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>继续</span>
+                            </>
+                          ) : (
+                            <>
+                              <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>暂停</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="zk150-audio-stop-btn"
+                          onClick={stopAudio}
+                          className="px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Square className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>停止朗读</span>
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"
@@ -1166,24 +1142,50 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
                     <span>短文填空语篇（点击文中题号快速定位输入框）</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {!isPlayingAudio ? (
+                    {speechState === 'idle' ? (
                       <button
                         type="button"
+                        data-testid="zk150-audio-play-btn"
                         onClick={() => handleSpeakPassage(activePassage.paragraphs.join(' '))}
-                        className="px-3 py-1.5 text-xs font-medium text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                        className="px-3 py-1.5 text-xs font-medium text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                       >
-                        <Volume2 className="w-3.5 h-3.5" />
+                        <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>朗读全文</span>
                       </button>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={stopAudio}
-                        className="px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                      >
-                        <Square className="w-3.5 h-3.5" />
-                        <span>停止朗读</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          data-testid="zk150-audio-pause-btn"
+                          onClick={handleTogglePauseAudio}
+                          className={`px-3 py-1.5 text-xs font-medium rounded-lg border inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                            speechState === 'paused'
+                              ? 'text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100'
+                              : 'text-amber-700 bg-amber-50 border-amber-200 hover:bg-amber-100'
+                          }`}
+                        >
+                          {speechState === 'paused' ? (
+                            <>
+                              <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>继续</span>
+                            </>
+                          ) : (
+                            <>
+                              <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>暂停</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="zk150-audio-stop-btn"
+                          onClick={stopAudio}
+                          className="px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Square className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>停止朗读</span>
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"

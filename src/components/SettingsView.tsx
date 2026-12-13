@@ -1,12 +1,33 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, FileUp, RefreshCw, RotateCcw, Save, Square, Upload, Volume2 } from 'lucide-react';
+import {
+  Download,
+  Eye,
+  FileUp,
+  Flame,
+  Moon,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Sparkles,
+  Square,
+  Sun,
+  Upload,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import type {
   BookId,
   CurriculumImportPayload,
   SpeechAccentPreference,
   TextbookVolume,
+  ThemeMode,
   UserSettings,
 } from '../types/learning';
+import {
+  getThemeOptionMeta,
+  normalizeThemeMode,
+  THEME_OPTIONS,
+} from '../utils/theme';
 import { validateImportPayload } from '../utils/curriculumData';
 import {
   createFullBackupBundle,
@@ -21,6 +42,7 @@ import {
   subscribeSystemVoicesChanged,
   type SpeechVoiceOption,
 } from '../utils/audioSpeech';
+import { playInteractiveSound } from '../utils/interactiveFeedback';
 
 interface SettingsViewProps {
   settings: UserSettings;
@@ -71,12 +93,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [importMsg, setImportMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [backupMsg, setBackupMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [comboPreviewCount, setComboPreviewCount] = useState<number>(0);
 
   const ttsSupported = isSystemTtsSupported();
 
   useEffect(() => {
     setDraft(settings);
   }, [settings]);
+
+  const activeThemeMode: ThemeMode = normalizeThemeMode(draft.themeMode ?? settings.themeMode);
+
+  const handleSelectThemeMode = (nextMode: ThemeMode) => {
+    const updatedDraft: UserSettings = { ...draft, themeMode: nextMode };
+    setDraft(updatedDraft);
+    onUpdateSettings(updatedDraft);
+    setSettingsMsg(`界面主题已即时切换为：${getThemeOptionMeta(nextMode).label}`);
+  };
+
+  const soundEffectsEnabled = draft.soundEffectsEnabled ?? true;
+  const comboAnimationsEnabled = draft.comboAnimationsEnabled ?? true;
+
+  const handleToggleSoundEffects = () => {
+    const nextEnabled = !soundEffectsEnabled;
+    const updatedDraft: UserSettings = { ...draft, soundEffectsEnabled: nextEnabled };
+    setDraft(updatedDraft);
+    onUpdateSettings(updatedDraft);
+    if (nextEnabled) {
+      playInteractiveSound('correct', { enabled: true, streak: 1 });
+    }
+    setSettingsMsg(nextEnabled ? '已开启答题与翻卡提示音效' : '已静音关闭答题提示音效');
+  };
+
+  const handleToggleComboAnimations = () => {
+    const nextEnabled = !comboAnimationsEnabled;
+    const updatedDraft: UserSettings = { ...draft, comboAnimationsEnabled: nextEnabled };
+    setDraft(updatedDraft);
+    onUpdateSettings(updatedDraft);
+    if (nextEnabled) {
+      setComboPreviewCount((c) => (c >= 5 ? 3 : Math.max(3, c + 1)));
+    } else {
+      setComboPreviewCount(0);
+    }
+    setSettingsMsg(nextEnabled ? '已开启连对连击动效' : '已关闭连击动效（保持简洁模式）');
+  };
 
   const selectedAccent: SpeechAccentPreference = draft.ttsAccent ?? 'en-GB';
 
@@ -199,6 +258,219 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="space-y-6 max-w-4xl">
+      {/* Global Theme & Night Eye-Care Mode */}
+      <section
+        data-testid="settings-theme-section"
+        aria-label="界面主题与护眼夜间模式"
+        className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="font-display text-lg font-semibold text-slate-900">
+              界面主题与护眼夜间模式
+            </h2>
+            <p className="text-xs text-slate-500 mt-1">
+              选择日间清晰、深邃暗夜或低蓝光护眼夜间主题；与顶部栏一键夜间开关实时双向同步并自动保存。
+            </p>
+          </div>
+          <span
+            data-testid="settings-active-theme-badge"
+            className="text-xs font-medium px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 border border-blue-200"
+          >
+            当前：{getThemeOptionMeta(activeThemeMode).label}
+          </span>
+        </div>
+
+        <div
+          role="radiogroup"
+          aria-label="选择界面主题模式"
+          className="grid grid-cols-1 md:grid-cols-3 gap-3"
+        >
+          {THEME_OPTIONS.map((opt) => {
+            const selected = activeThemeMode === opt.id;
+            const Icon = opt.id === 'eyecare' ? Eye : opt.id === 'dark' ? Moon : Sun;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                data-testid={`settings-theme-${opt.id}`}
+                onClick={() => handleSelectThemeMode(opt.id)}
+                className={`text-left p-4 rounded-xl border transition-all flex flex-col gap-2 ${
+                  selected
+                    ? opt.id === 'eyecare'
+                      ? 'bg-emerald-50 border-emerald-500 text-emerald-900 ring-1 ring-emerald-500/40'
+                      : 'bg-blue-50 border-blue-500 text-blue-900 ring-1 ring-blue-500/40'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 text-sm font-semibold">
+                    <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>{opt.label}</span>
+                  </span>
+                  {selected && (
+                    <span className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-white border border-slate-200 whitespace-nowrap shrink-0">
+                      使用中
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-500 leading-relaxed">{opt.description}</p>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Interactive Feedback: Sound Effects & Combo Animations */}
+      <section
+        data-testid="settings-interactive-feedback-section"
+        aria-label="互动学习音效与连击动效"
+        className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="font-display text-lg font-semibold text-slate-900">
+              互动学习反馈（答题音效与连击动画）
+            </h2>
+            <p className="text-xs text-slate-500 mt-1">
+              开启后在词汇背诵、正反词卡翻转、听写自测与练习答题时提供即时音效与连击动效激励；切换后立即生效并自动保存。
+            </p>
+          </div>
+          {comboAnimationsEnabled && comboPreviewCount >= 2 && (
+            <span
+              key={comboPreviewCount}
+              data-testid="settings-combo-preview-badge"
+              className="animate-combo-pop inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-50 border border-amber-300 text-amber-800 text-xs font-semibold tabular-nums"
+            >
+              <Flame className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{comboPreviewCount} 连击 · 手感火热</span>
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {/* Sound Effects Toggle Card */}
+          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col justify-between gap-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                  {soundEffectsEnabled ? (
+                    <Volume2 className="w-4 h-4 text-blue-600 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <VolumeX className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>答题与翻卡提示音效</span>
+                </div>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  答对清脆提示音、3 连击进阶和弦、答错轻柔提示及词卡翻转微音效。
+                </p>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={soundEffectsEnabled}
+                aria-label="答题与翻卡提示音效开关"
+                data-testid="settings-sound-toggle"
+                onClick={handleToggleSoundEffects}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
+                  soundEffectsEnabled
+                    ? 'bg-blue-600 border-blue-600'
+                    : 'bg-slate-200 border-slate-300'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                    soundEffectsEnabled ? 'translate-x-5.5' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-slate-200/80 text-xs">
+              <span
+                data-testid="settings-sound-status-text"
+                className={soundEffectsEnabled ? 'text-blue-700 font-medium' : 'text-slate-500'}
+              >
+                状态：{soundEffectsEnabled ? '已开启' : '已静音'}
+              </span>
+              <button
+                type="button"
+                data-testid="settings-sound-preview-btn"
+                disabled={!soundEffectsEnabled}
+                onClick={() => {
+                  playInteractiveSound('combo_milestone', { enabled: soundEffectsEnabled, streak: 5 });
+                  setSettingsMsg('已试听连击答对提示音效');
+                }}
+                className="px-2.5 py-1 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200/80 font-medium disabled:opacity-45"
+              >
+                试听提示音
+              </button>
+            </div>
+          </div>
+
+          {/* Combo Animations Toggle Card */}
+          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col justify-between gap-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                  <Sparkles
+                    className={`w-4 h-4 shrink-0 ${
+                      comboAnimationsEnabled ? 'text-amber-600' : 'text-slate-400'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>连对连击动画 (Combo)</span>
+                </div>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  连续答对 2 题及以上时弹出动态连击徽章（3/5/10 连击里程碑高亮）。
+                </p>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={comboAnimationsEnabled}
+                aria-label="连对连击动画开关"
+                data-testid="settings-combo-toggle"
+                onClick={handleToggleComboAnimations}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
+                  comboAnimationsEnabled
+                    ? 'bg-blue-600 border-blue-600'
+                    : 'bg-slate-200 border-slate-300'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                    comboAnimationsEnabled ? 'translate-x-5.5' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-slate-200/80 text-xs">
+              <span
+                data-testid="settings-combo-status-text"
+                className={comboAnimationsEnabled ? 'text-amber-700 font-medium' : 'text-slate-500'}
+              >
+                状态：{comboAnimationsEnabled ? '已开启' : '已关闭'}
+              </span>
+              <button
+                type="button"
+                data-testid="settings-combo-preview-btn"
+                disabled={!comboAnimationsEnabled}
+                onClick={() => setComboPreviewCount((c) => (c >= 10 ? 3 : c < 3 ? 3 : c + 2))}
+                className="px-2.5 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200/80 font-medium disabled:opacity-45"
+              >
+                预览连击效果
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* User Preferences */}
       <form
         onSubmit={handleSaveSettings}

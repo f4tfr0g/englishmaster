@@ -6,6 +6,7 @@ import {
   buildLast7DaysVocabMasteryTrend,
   type DailyVocabMasteryPoint,
 } from '../utils/vocabMemoryCurve';
+import { getChartThemePalette, useDocumentThemeMode } from '../utils/theme';
 
 interface VocabMemoryCurveD3Props {
   vocabProgress: Record<string, VocabProgressRecord>;
@@ -14,6 +15,8 @@ interface VocabMemoryCurveD3Props {
 type CurveMetricMode = 'both' | 'mastered' | 'daily';
 
 export const VocabMemoryCurveD3: React.FC<VocabMemoryCurveD3Props> = ({ vocabProgress }) => {
+  const themeMode = useDocumentThemeMode();
+  const chartPalette = useMemo(() => getChartThemePalette(themeMode), [themeMode]);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [metricMode, setMetricMode] = useState<CurveMetricMode>('both');
   const [collapsed, setCollapsed] = useState(false);
@@ -103,7 +106,7 @@ export const VocabMemoryCurveD3: React.FC<VocabMemoryCurveD3Props> = ({ vocabPro
       .attr('x2', innerW)
       .attr('y1', (d) => yScale(d))
       .attr('y2', (d) => yScale(d))
-      .attr('stroke', '#E2E8F0')
+      .attr('stroke', chartPalette.gridStroke)
       .attr('stroke-dasharray', (d) => (d === 0 ? 'none' : '3,3'));
 
     // Selected day vertical guide line
@@ -114,7 +117,7 @@ export const VocabMemoryCurveD3: React.FC<VocabMemoryCurveD3Props> = ({ vocabPro
         .attr('x2', activeX)
         .attr('y1', 0)
         .attr('y2', innerH)
-        .attr('stroke', '#CBD5E1')
+        .attr('stroke', chartPalette.axisStroke)
         .attr('stroke-width', 1)
         .attr('stroke-dasharray', '4,3');
     }
@@ -126,10 +129,10 @@ export const VocabMemoryCurveD3: React.FC<VocabMemoryCurveD3Props> = ({ vocabPro
       .tickFormat((d) => `${d}词`);
     g.append('g')
       .call(yAxis)
-      .call((sel) => sel.select('.domain').attr('stroke', '#CBD5E1'))
-      .call((sel) => sel.selectAll('.tick line').attr('stroke', '#CBD5E1'))
+      .call((sel) => sel.select('.domain').attr('stroke', chartPalette.axisStroke))
+      .call((sel) => sel.selectAll('.tick line').attr('stroke', chartPalette.axisStroke))
       .selectAll('text')
-      .attr('fill', '#64748B')
+      .attr('fill', chartPalette.tickFill)
       .attr('font-size', '11px')
       .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace');
 
@@ -142,10 +145,10 @@ export const VocabMemoryCurveD3: React.FC<VocabMemoryCurveD3Props> = ({ vocabPro
     g.append('g')
       .attr('transform', `translate(0,${innerH})`)
       .call(xAxis)
-      .call((sel) => sel.select('.domain').attr('stroke', '#CBD5E1'))
-      .call((sel) => sel.selectAll('.tick line').attr('stroke', '#CBD5E1'))
+      .call((sel) => sel.select('.domain').attr('stroke', chartPalette.axisStroke))
+      .call((sel) => sel.selectAll('.tick line').attr('stroke', chartPalette.axisStroke))
       .selectAll('text')
-      .attr('fill', (key) => (key === selectedPoint.dateKey ? '#0F172A' : '#64748B'))
+      .attr('fill', (key) => (key === selectedPoint.dateKey ? chartPalette.strongTickFill : chartPalette.tickFill))
       .attr('font-weight', (key) => (key === selectedPoint.dateKey ? '600' : '400'))
       .attr('font-size', '11px');
 
@@ -192,7 +195,7 @@ export const VocabMemoryCurveD3: React.FC<VocabMemoryCurveD3Props> = ({ vocabPro
         .attr('cy', (d) => yScale(getSecondaryVal(d)))
         .attr('r', (d) => (d.dateKey === selectedPoint.dateKey ? 5.5 : 4))
         .attr('fill', '#2563EB')
-        .attr('stroke', '#FFFFFF')
+        .attr('stroke', chartPalette.dotStroke)
         .attr('stroke-width', 2)
         .style('cursor', 'pointer')
         .on('mouseenter', (_ev, d) => setSelectedDateKey(d.dateKey))
@@ -236,7 +239,7 @@ export const VocabMemoryCurveD3: React.FC<VocabMemoryCurveD3Props> = ({ vocabPro
       .attr('cy', (d) => yScale(getPrimaryVal(d)))
       .attr('r', (d) => (d.dateKey === selectedPoint.dateKey ? 6.5 : 4.5))
       .attr('fill', '#059669')
-      .attr('stroke', '#FFFFFF')
+      .attr('stroke', chartPalette.dotStroke)
       .attr('stroke-width', 2)
       .style('cursor', 'pointer')
       .on('mouseenter', (_ev, d) => setSelectedDateKey(d.dateKey))
@@ -259,7 +262,7 @@ export const VocabMemoryCurveD3: React.FC<VocabMemoryCurveD3Props> = ({ vocabPro
       .attr('font-size', '11px')
       .attr('font-weight', (d) => (d.dateKey === selectedPoint.dateKey ? '700' : '500'))
       .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace')
-      .attr('fill', (d) => (d.dateKey === selectedPoint.dateKey ? '#0F172A' : '#64748B'))
+      .attr('fill', (d) => (d.dateKey === selectedPoint.dateKey ? chartPalette.strongTickFill : chartPalette.tickFill))
       .text((d) => {
         const pVal = getPrimaryVal(d);
         const sVal = getSecondaryVal(d);
@@ -288,7 +291,7 @@ export const VocabMemoryCurveD3: React.FC<VocabMemoryCurveD3Props> = ({ vocabPro
       .style('cursor', 'pointer')
       .on('mouseenter', (_ev, d) => setSelectedDateKey(d.dateKey))
       .on('click', (_ev, d) => setSelectedDateKey(d.dateKey));
-  }, [trend.points, metricMode, selectedPoint.dateKey, collapsed]);
+  }, [trend.points, metricMode, selectedPoint.dateKey, collapsed, chartPalette]);
 
   return (
     <section

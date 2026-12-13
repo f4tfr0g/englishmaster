@@ -2,19 +2,26 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as d3 from 'd3';
 import { Mic, TrendingUp } from 'lucide-react';
 import type { PronunciationScoreRecord } from '../types/learning';
+import { getChartThemePalette, useDocumentThemeMode } from '../utils/theme';
 
 interface PronunciationTrendD3Props {
   scores: PronunciationScoreRecord[];
 }
 
 export const PronunciationTrendD3: React.FC<PronunciationTrendD3Props> = ({ scores }) => {
+  const themeMode = useDocumentThemeMode();
+  const chartPalette = useMemo(() => getChartThemePalette(themeMode), [themeMode]);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [filter, setFilter] = useState<'all' | 'phoneme' | 'sentence'>('all');
   const [selectedRecord, setSelectedRecord] = useState<PronunciationScoreRecord | null>(null);
 
   const filtered = useMemo(() => {
     const list =
-      filter === 'all' ? scores : scores.filter((s) => s.targetType === filter);
+      filter === 'all'
+        ? scores
+        : filter === 'phoneme'
+          ? scores.filter((s) => s.targetType === 'phoneme')
+          : scores.filter((s) => s.targetType === 'sentence' || s.targetType === 'paragraph');
     return [...list].sort((a, b) => a.timestamp - b.timestamp).slice(-20);
   }, [scores, filter]);
 
@@ -69,7 +76,7 @@ export const PronunciationTrendD3: React.FC<PronunciationTrendD3Props> = ({ scor
       .attr('x2', innerW)
       .attr('y1', (d) => yScale(d))
       .attr('y2', (d) => yScale(d))
-      .attr('stroke', '#E2E8F0')
+      .attr('stroke', chartPalette.gridStroke)
       .attr('stroke-dasharray', '3,3');
 
     // Gradient area under curve
@@ -110,9 +117,9 @@ export const PronunciationTrendD3: React.FC<PronunciationTrendD3Props> = ({ scor
     const yAxis = d3.axisLeft(yScale).ticks(4).tickFormat((d) => `${d}分`);
     g.append('g')
       .call(yAxis)
-      .call((sel) => sel.select('.domain').attr('stroke', '#CBD5E1'))
+      .call((sel) => sel.select('.domain').attr('stroke', chartPalette.axisStroke))
       .selectAll('text')
-      .attr('fill', '#64748B')
+      .attr('fill', chartPalette.tickFill)
       .attr('font-size', '11px');
 
     const xAxis = d3.axisBottom(xScale).tickFormat((d) => {
@@ -124,9 +131,9 @@ export const PronunciationTrendD3: React.FC<PronunciationTrendD3Props> = ({ scor
     g.append('g')
       .attr('transform', `translate(0,${innerH})`)
       .call(xAxis)
-      .call((sel) => sel.select('.domain').attr('stroke', '#CBD5E1'))
+      .call((sel) => sel.select('.domain').attr('stroke', chartPalette.axisStroke))
       .selectAll('text')
-      .attr('fill', '#64748B')
+      .attr('fill', chartPalette.tickFill)
       .attr('font-size', '10px');
 
     // Interactive Data Points
@@ -137,12 +144,12 @@ export const PronunciationTrendD3: React.FC<PronunciationTrendD3Props> = ({ scor
       .attr('cy', (d) => yScale(d.score))
       .attr('r', 5.5)
       .attr('fill', (d) => (d.targetType === 'phoneme' ? '#2563EB' : '#059669'))
-      .attr('stroke', '#FFFFFF')
+      .attr('stroke', chartPalette.dotStroke)
       .attr('stroke-width', 2)
       .style('cursor', 'pointer')
       .on('mouseenter', (_ev, d) => setSelectedRecord(d))
       .on('click', (_ev, d) => setSelectedRecord(d));
-  }, [filtered]);
+  }, [filtered, chartPalette]);
 
   return (
     <div
@@ -164,7 +171,7 @@ export const PronunciationTrendD3: React.FC<PronunciationTrendD3Props> = ({ scor
           {[
             { id: 'all' as const, label: '全部记录' },
             { id: 'phoneme' as const, label: '音标 Phoneme' },
-            { id: 'sentence' as const, label: '口语句型' },
+            { id: 'sentence' as const, label: '句子与段落朗读' },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -222,7 +229,11 @@ export const PronunciationTrendD3: React.FC<PronunciationTrendD3Props> = ({ scor
             <div className="p-3 rounded-lg bg-indigo-50/70 border border-indigo-100 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div>
                 <span className="font-semibold text-indigo-900">
-                  [{selectedRecord.targetType === 'phoneme' ? '音标' : '口语句型'}] {selectedRecord.targetLabel}
+                  [{selectedRecord.targetType === 'phoneme'
+                    ? '音标'
+                    : selectedRecord.targetType === 'paragraph'
+                      ? '口语段落'
+                      : '口语句型'}] {selectedRecord.targetLabel}
                 </span>
                 <span className="text-slate-600 ml-2">识别结果：“{selectedRecord.spokenText}”</span>
                 <div className="text-slate-600 mt-0.5">{selectedRecord.feedbackZh}</div>

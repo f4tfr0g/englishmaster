@@ -7,12 +7,19 @@ import {
   gradeVocabChallengeAnswer,
   type DailyVocabChallengeItem,
 } from '../utils/vocabChallenge';
+import {
+  computeMaxCorrectStreak,
+  playAnswerFeedbackSound,
+} from '../utils/interactiveFeedback';
+import { ComboFeedbackBanner } from './ComboFeedbackBanner';
 
 interface DailyVocabChallengeCardProps {
   vocabulary: VocabularyWord[];
   vocabProgress: Record<string, VocabProgressRecord>;
   currentBookId: BookId;
   ttsRate: number;
+  soundEffectsEnabled?: boolean;
+  comboAnimationsEnabled?: boolean;
   onRecordVocabReview: (wordId: string, isCorrect: boolean) => void;
   onGoToVocabulary: () => void;
 }
@@ -22,6 +29,8 @@ export const DailyVocabChallengeCard: React.FC<DailyVocabChallengeCardProps> = (
   vocabProgress,
   currentBookId,
   ttsRate,
+  soundEffectsEnabled = true,
+  comboAnimationsEnabled = true,
   onRecordVocabReview,
   onGoToVocabulary,
 }) => {
@@ -47,11 +56,16 @@ export const DailyVocabChallengeCard: React.FC<DailyVocabChallengeCardProps> = (
     setFrozenBatch(snapshot);
 
     const nextResults: Record<string, boolean> = {};
+    const orderedOutcomes: boolean[] = [];
     for (const item of snapshot) {
       const ok = gradeVocabChallengeAnswer(item.expectedWord, answers[item.id] ?? '');
       nextResults[item.id] = ok;
+      orderedOutcomes.push(ok);
       onRecordVocabReview(item.wordId, ok);
     }
+    const maxStreak = computeMaxCorrectStreak(orderedOutcomes);
+    const anyCorrect = orderedOutcomes.some(Boolean);
+    playAnswerFeedbackSound(anyCorrect, maxStreak, soundEffectsEnabled);
     setResults(nextResults);
     setSubmitted(true);
   };
@@ -202,7 +216,7 @@ export const DailyVocabChallengeCard: React.FC<DailyVocabChallengeCardProps> = (
           {submitted ? (
             <div
               data-testid="vocab-challenge-result"
-              className="text-sm font-medium text-slate-800 flex items-center gap-2"
+              className="text-sm font-medium text-slate-800 flex flex-wrap items-center gap-2"
             >
               <span>
                 本次得分：
@@ -211,6 +225,11 @@ export const DailyVocabChallengeCard: React.FC<DailyVocabChallengeCardProps> = (
                 </strong>
                 （已自动更新间隔复习记录与今日学习热力图）
               </span>
+              <ComboFeedbackBanner
+                streak={computeMaxCorrectStreak(items.map((it) => Boolean(results[it.id])))}
+                enabled={comboAnimationsEnabled}
+                compact
+              />
             </div>
           ) : (
             <span className="text-xs text-slate-500">

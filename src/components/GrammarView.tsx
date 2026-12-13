@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -29,6 +29,8 @@ interface GrammarViewProps {
   questions: QuizQuestion[];
   completedGrammarIds: string[];
   ttsRate: number;
+  initialGrammarId?: string | null;
+  initialGrammarNonce?: number;
   onMarkGrammarCompleted: (grammarId: string) => void;
   onRecordQuestionResult: (question: QuizQuestion, userAnswer: string, isCorrect: boolean) => void;
 }
@@ -47,15 +49,29 @@ export const GrammarView: React.FC<GrammarViewProps> = ({
   questions,
   completedGrammarIds,
   ttsRate,
+  initialGrammarId,
+  initialGrammarNonce,
   onMarkGrammarCompleted,
   onRecordQuestionResult,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<'全部语法' | GrammarCategory>('全部语法');
   const [searchQuery, setSearchQuery] = useState('');
   const [showTenseMatrix, setShowTenseMatrix] = useState(true);
-  const [activeGrammarId, setActiveGrammarId] = useState<string>(grammar[0]?.id ?? '');
+  const [activeGrammarId, setActiveGrammarId] = useState<string>(
+    () => initialGrammarId || grammar[0]?.id || '',
+  );
   const [practiceAnswers, setPracticeAnswers] = useState<Record<string, string>>({});
   const [practiceSubmitted, setPracticeSubmitted] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (!initialGrammarId) return;
+    const matched = grammar.find((g) => g.id === initialGrammarId);
+    if (!matched) return;
+    setSelectedCategory(matched.category);
+    setSearchQuery('');
+    setActiveGrammarId(matched.id);
+    setShowTenseMatrix(false);
+  }, [initialGrammarId, initialGrammarNonce, grammar]);
 
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = { 全部语法: grammar.length };

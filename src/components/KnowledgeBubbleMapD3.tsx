@@ -32,6 +32,7 @@ import {
   type KnowledgeBubbleNode,
   type KnowledgeBundleLike,
 } from '../utils/knowledgeBubbleData';
+import { getChartThemePalette, useDocumentThemeMode } from '../utils/theme';
 import type { QuizLaunchPreset } from './UnifiedQuizView';
 
 interface KnowledgeBubbleMapD3Props {
@@ -60,7 +61,22 @@ interface PackHierarchyDatum {
 const VIEWBOX_WIDTH = 760;
 const VIEWBOX_HEIGHT = 380;
 
-function getBubbleColors(node: KnowledgeBubbleNode): {
+const DARK_DOMAIN_BUBBLE_PALETTES: Record<
+  string,
+  { fill: string; fillHover: string; stroke: string; textColor: string }
+> = {
+  grammar: { fill: '#172A4A', fillHover: '#1E3A63', stroke: '#60A5FA', textColor: '#DBEAFE' },
+  vocabulary: { fill: '#12382C', fillHover: '#184B3B', stroke: '#34D399', textColor: '#D1FAE5' },
+  reading: { fill: '#222452', fillHover: '#2D306B', stroke: '#818CF8', textColor: '#E0E7FF' },
+  listening: { fill: '#133247', fillHover: '#1A435E', stroke: '#38BDF8', textColor: '#E0F2FE' },
+  pronunciation: { fill: '#3A2B14', fillHover: '#4C391B', stroke: '#FBBF24', textColor: '#FEF3C7' },
+  writing: { fill: '#31204A', fillHover: '#422B63', stroke: '#C084FC', textColor: '#F3E8FF' },
+};
+
+function getBubbleColors(
+  node: KnowledgeBubbleNode,
+  isNight = false,
+): {
   fill: string;
   fillHover: string;
   stroke: string;
@@ -68,6 +84,15 @@ function getBubbleColors(node: KnowledgeBubbleNode): {
   isDashed: boolean;
 } {
   if (node.status === 'not_mastered') {
+    if (isNight) {
+      return {
+        fill: '#3B1A22',
+        fillHover: '#4E222D',
+        stroke: '#F87171',
+        textColor: '#FECACA',
+        isDashed: true,
+      };
+    }
     return {
       fill: '#FEE2E2',
       fillHover: '#FECACA',
@@ -75,6 +100,12 @@ function getBubbleColors(node: KnowledgeBubbleNode): {
       textColor: '#7F1D1D',
       isDashed: true,
     };
+  }
+  if (isNight) {
+    const mapped = DARK_DOMAIN_BUBBLE_PALETTES[node.domain];
+    if (mapped) {
+      return { ...mapped, isDashed: false };
+    }
   }
   return {
     fill: node.fill,
@@ -169,6 +200,8 @@ export const KnowledgeBubbleMapD3: React.FC<KnowledgeBubbleMapD3Props> = ({
   onOpenUnit,
   onLaunchAdaptiveQuiz,
 }) => {
+  const themeMode = useDocumentThemeMode();
+  const chartPalette = useMemo(() => getChartThemePalette(themeMode), [themeMode]);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [scope, setScope] = useState<BubbleScopeMode>('mastered');
   const [domainFilter, setDomainFilter] = useState<string>('all');
@@ -294,7 +327,7 @@ export const KnowledgeBubbleMapD3: React.FC<KnowledgeBubbleMapD3Props> = ({
       .attr('cx', 12)
       .attr('cy', 12)
       .attr('r', 1)
-      .attr('fill', '#E2E8F0');
+      .attr('fill', chartPalette.gridStroke);
 
     svg
       .append('rect')
@@ -358,10 +391,12 @@ export const KnowledgeBubbleMapD3: React.FC<KnowledgeBubbleMapD3Props> = ({
       .append('circle')
       .attr('class', 'kp-bubble-circle')
       .attr('r', 0)
-      .attr('fill', (d) => getBubbleColors(d.data.node!).fill)
-      .attr('stroke', (d) => getBubbleColors(d.data.node!).stroke)
+      .attr('fill', (d) => getBubbleColors(d.data.node!, chartPalette.isNight).fill)
+      .attr('stroke', (d) => getBubbleColors(d.data.node!, chartPalette.isNight).stroke)
       .attr('stroke-width', 1.75)
-      .attr('stroke-dasharray', (d) => (getBubbleColors(d.data.node!).isDashed ? '5,3' : null))
+      .attr('stroke-dasharray', (d) =>
+        getBubbleColors(d.data.node!, chartPalette.isNight).isDashed ? '5,3' : null,
+      )
       .transition()
       .duration(220)
       .ease(d3.easeCubicOut)
@@ -370,7 +405,7 @@ export const KnowledgeBubbleMapD3: React.FC<KnowledgeBubbleMapD3Props> = ({
     // Inner proficiency arc ring
     bubbleGroups.each(function (d) {
       const n = d.data.node!;
-      const palette = getBubbleColors(n);
+      const palette = getBubbleColors(n, chartPalette.isNight);
       const r = Math.max(18, d.r);
       if (r < 26) return;
       const arcGen = d3
@@ -392,7 +427,7 @@ export const KnowledgeBubbleMapD3: React.FC<KnowledgeBubbleMapD3Props> = ({
     // Label & proficiency typography inside each bubble
     bubbleGroups.each(function (d) {
       const n = d.data.node!;
-      const palette = getBubbleColors(n);
+      const palette = getBubbleColors(n, chartPalette.isNight);
       const r = Math.max(18, d.r);
       const group = d3.select(this);
       const lines = formatBubbleLines(n.label, r);
@@ -456,7 +491,7 @@ export const KnowledgeBubbleMapD3: React.FC<KnowledgeBubbleMapD3Props> = ({
     bubbleGroups
       .on('mouseenter', function (_event, d) {
         const n = d.data.node!;
-        const palette = getBubbleColors(n);
+        const palette = getBubbleColors(n, chartPalette.isNight);
         setActiveNode(n);
         d3.select(this)
           .raise()
@@ -468,7 +503,7 @@ export const KnowledgeBubbleMapD3: React.FC<KnowledgeBubbleMapD3Props> = ({
       })
       .on('mouseleave', function (_event, d) {
         const n = d.data.node!;
-        const palette = getBubbleColors(n);
+        const palette = getBubbleColors(n, chartPalette.isNight);
         d3.select(this)
           .select('circle.kp-bubble-circle')
           .transition()
@@ -478,7 +513,7 @@ export const KnowledgeBubbleMapD3: React.FC<KnowledgeBubbleMapD3Props> = ({
       })
       .on('focus', function (_event, d) {
         const n = d.data.node!;
-        const palette = getBubbleColors(n);
+        const palette = getBubbleColors(n, chartPalette.isNight);
         setActiveNode(n);
         d3.select(this)
           .raise()
@@ -488,7 +523,7 @@ export const KnowledgeBubbleMapD3: React.FC<KnowledgeBubbleMapD3Props> = ({
       })
       .on('blur', function (_event, d) {
         const n = d.data.node!;
-        const palette = getBubbleColors(n);
+        const palette = getBubbleColors(n, chartPalette.isNight);
         d3.select(this)
           .select('circle.kp-bubble-circle')
           .attr('fill', palette.fill)
@@ -503,7 +538,7 @@ export const KnowledgeBubbleMapD3: React.FC<KnowledgeBubbleMapD3Props> = ({
           handleBubbleActivate(d.data.node);
         }
       });
-  }, [dataset.nodes]);
+  }, [dataset.nodes, chartPalette]);
 
   const hasEvaluatedButNoMastered =
     scope === 'mastered' &&

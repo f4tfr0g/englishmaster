@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pause, Play, RotateCcw, StepForward, Volume2 } from 'lucide-react';
 import type { PhonemeItem } from '../types/learning';
 import { speakEnglishText } from '../utils/audioSpeech';
+import { getChartThemePalette, useDocumentThemeMode } from '../utils/theme';
 
 interface PhoneticsSvgLabProps {
   phoneme: PhonemeItem;
@@ -9,6 +10,8 @@ interface PhoneticsSvgLabProps {
 }
 
 export const PhoneticsSvgLab: React.FC<PhoneticsSvgLabProps> = ({ phoneme, ttsRate }) => {
+  const themeMode = useDocumentThemeMode();
+  const palette = useMemo(() => getChartThemePalette(themeMode), [themeMode]);
   const [step, setStep] = useState(0);
   const [playing, setPlaying] = useState(false);
 
@@ -134,8 +137,8 @@ export const PhoneticsSvgLab: React.FC<PhoneticsSvgLabProps> = ({ phoneme, ttsRa
           {/* Head & Nasal/Oral Profile Outline */}
           <path
             d="M 80 88 C 80 42, 160 28, 235 34 C 295 40, 320 82, 315 190 L 245 190 L 245 152 C 215 155, 160 154, 110 142"
-            fill="#F8FAFC"
-            stroke="#94A3B8"
+            fill={palette.svgBoxBg}
+            stroke={palette.axisStroke}
             strokeWidth="2"
           />
 
@@ -143,11 +146,11 @@ export const PhoneticsSvgLab: React.FC<PhoneticsSvgLabProps> = ({ phoneme, ttsRa
           <path
             d="M 105 90 Q 155 58, 230 68 Q 258 74, 265 98"
             fill="none"
-            stroke="#475569"
+            stroke={palette.tickFill}
             strokeWidth="3"
           />
           {/* Upper Teeth */}
-          <rect x="97" y="90" width="9" height="14" rx="2" fill="#FFFFFF" stroke="#475569" strokeWidth="1.5" />
+          <rect x="97" y="90" width="9" height="14" rx="2" fill={palette.cardBg} stroke={palette.tickFill} strokeWidth="1.5" />
           {/* Lower Teeth & Jaw (moves with jawOpenness) */}
           <rect
             x="99"
@@ -155,8 +158,8 @@ export const PhoneticsSvgLab: React.FC<PhoneticsSvgLabProps> = ({ phoneme, ttsRa
             width="9"
             height="12"
             rx="2"
-            fill="#FFFFFF"
-            stroke="#475569"
+            fill={palette.cardBg}
+            stroke={palette.tickFill}
             strokeWidth="1.5"
             style={{ transition: 'all 0.35s ease' }}
           />
@@ -235,30 +238,30 @@ export const PhoneticsSvgLab: React.FC<PhoneticsSvgLabProps> = ({ phoneme, ttsRa
               width="38"
               height="20"
               rx="4"
-              fill={phoneme.voiced ? '#ECFDF5' : '#F1F5F9'}
-              stroke={phoneme.voiced ? '#059669' : '#94A3B8'}
+              fill={phoneme.voiced ? palette.svgEmeraldFill : palette.svgBoxBg}
+              stroke={phoneme.voiced ? palette.svgEmeraldStroke : palette.axisStroke}
             />
             {phoneme.voiced ? (
               <path
                 d="M 5 10 Q 10 3, 15 10 T 25 10 T 33 10"
                 fill="none"
-                stroke="#059669"
+                stroke={palette.svgEmeraldStroke}
                 strokeWidth="2"
               />
             ) : (
-              <line x1="6" y1="10" x2="32" y2="10" stroke="#94A3B8" strokeWidth="2" />
+              <line x1="6" y1="10" x2="32" y2="10" stroke={palette.tickFill} strokeWidth="2" />
             )}
           </g>
 
           {/* Right Legend Labels */}
           <g transform="translate(328, 30)">
-            <text x="0" y="14" fontSize="12" fill="#0F172A" fontWeight="700">
+            <text x="0" y="14" fontSize="12" fill={palette.strongTickFill} fontWeight="700">
               {phoneme.symbol} 发音要点
             </text>
-            <text x="0" y="38" fontSize="11" fill="#475569">
+            <text x="0" y="38" fontSize="11" fill={palette.tickFill}>
               部位：{placeHighlight.label}
             </text>
-            <text x="0" y="58" fontSize="11" fill="#475569">
+            <text x="0" y="58" fontSize="11" fill={palette.tickFill}>
               口型：
               {phoneme.lipShape === 'rounded'
                 ? '圆唇前突'
@@ -266,10 +269,10 @@ export const PhoneticsSvgLab: React.FC<PhoneticsSvgLabProps> = ({ phoneme, ttsRa
                   ? '扁平展唇'
                   : '自然微开'}
             </text>
-            <text x="0" y="78" fontSize="11" fill={phoneme.voiced ? '#059669' : '#64748B'} fontWeight="600">
+            <text x="0" y="78" fontSize="11" fill={phoneme.voiced ? palette.svgEmeraldText : palette.tickFill} fontWeight="600">
               声带：{phoneme.voiced ? '浊音（振动）' : '清音（不振动）'}
             </text>
-            <text x="0" y="98" fontSize="11" fill="#0284C7">
+            <text x="0" y="98" fontSize="11" fill={palette.svgBlueText}>
               通道：{phoneme.category === '鼻音' ? '鼻腔共鸣' : '口腔通道'}
             </text>
           </g>

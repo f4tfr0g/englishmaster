@@ -18,6 +18,11 @@ import { gradeQuizAttempt, type GradedQuizResult } from '../utils/quizEngine';
 import { ContextContent } from './ContextContent';
 import { CorePracticeEngineRenderer } from './CorePracticeEngineRenderer';
 import { Zhongkao150PracticeView } from './Zhongkao150PracticeView';
+import {
+  computeMaxCorrectStreak,
+  playAnswerFeedbackSound,
+} from '../utils/interactiveFeedback';
+import { ComboFeedbackBanner } from './ComboFeedbackBanner';
 
 export interface QuizLaunchPreset {
   mode: 'sequential' | 'random' | 'timed' | 'topic' | 'mistakes' | 'unit' | 'mock';
@@ -46,6 +51,8 @@ interface UnifiedQuizViewProps {
   phonemes?: PhonemeItem[];
   speechFlow?: SpeechFlowTopic[];
   ttsRate?: number;
+  soundEffectsEnabled?: boolean;
+  comboAnimationsEnabled?: boolean;
   mistakes: MistakeRecord[];
   initialPreset: QuizLaunchPreset | null;
   onCompleteQuiz: (graded: GradedQuizResult, attempt: QuizAttemptRecord) => void;
@@ -60,6 +67,8 @@ export const UnifiedQuizView: React.FC<UnifiedQuizViewProps> = ({
   phonemes = [],
   speechFlow = [],
   ttsRate = 0.95,
+  soundEffectsEnabled = true,
+  comboAnimationsEnabled = true,
   mistakes,
   initialPreset,
   onCompleteQuiz,
@@ -132,6 +141,12 @@ export const UnifiedQuizView: React.FC<UnifiedQuizViewProps> = ({
 
   const handleFinishSubmit = () => {
     const graded = gradeQuizAttempt(activeQuestions, answers);
+    const bestRun = computeMaxCorrectStreak(graded.items.map((it) => it.isCorrect));
+    playAnswerFeedbackSound(
+      graded.correctCount > 0 && graded.accuracyPct >= 60,
+      bestRun >= 3 ? bestRun : graded.accuracyPct >= 80 ? 3 : 1,
+      soundEffectsEnabled,
+    );
     setGradedResult(graded);
     setConfirmSubmit(false);
     const attempt: QuizAttemptRecord = {
@@ -353,7 +368,7 @@ export const UnifiedQuizView: React.FC<UnifiedQuizViewProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div className="space-y-1">
             <div className="text-xs text-slate-500">{quizTitle} · 自动判分报告</div>
-            <div className="flex items-baseline gap-3">
+            <div className="flex flex-wrap items-baseline gap-3">
               <span className="font-display text-3xl font-bold font-mono tabular-nums text-blue-700">
                 {gradedResult.score} / {gradedResult.totalPoints} 分
               </span>
@@ -361,6 +376,11 @@ export const UnifiedQuizView: React.FC<UnifiedQuizViewProps> = ({
                 正确 {gradedResult.correctCount} / {gradedResult.totalCount} 题 · 正确率{' '}
                 {gradedResult.accuracyPct}%
               </span>
+              <ComboFeedbackBanner
+                streak={computeMaxCorrectStreak(gradedResult.items.map((it) => it.isCorrect))}
+                enabled={comboAnimationsEnabled}
+                compact
+              />
             </div>
           </div>
 

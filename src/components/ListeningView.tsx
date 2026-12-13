@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Award,
   CheckCircle2,
+  Clock,
   Eye,
   EyeOff,
   Headphones,
@@ -21,6 +22,9 @@ import type {
 } from '../types/learning';
 import { speakEnglishText, stopEnglishSpeech } from '../utils/audioSpeech';
 import { InteractiveWordText } from './InteractiveWordText';
+import { ListeningMockExamPanel } from './ListeningMockExamPanel';
+import { computeMaxCorrectStreak, playAnswerFeedbackSound } from '../utils/interactiveFeedback';
+import { ComboFeedbackBanner } from './ComboFeedbackBanner';
 
 interface ListeningViewProps {
   books?: TextbookVolume[];
@@ -30,12 +34,14 @@ interface ListeningViewProps {
   vocabProgress?: Record<string, VocabProgressRecord>;
   completedListeningIds: string[];
   ttsRate: number;
+  soundEffectsEnabled?: boolean;
+  comboAnimationsEnabled?: boolean;
   onMarkListeningCompleted: (id: string) => void;
   onRecordQuestionResult: (question: QuizQuestion, userAnswer: string, isCorrect: boolean) => void;
   onAddWordToVocab?: (word: VocabularyWord) => void;
 }
 
-type CategoryTab = 'all' | 'zhongkao' | 'textbook';
+type CategoryTab = 'all' | 'zhongkao' | 'textbook' | 'mock_exam';
 
 export const ListeningView: React.FC<ListeningViewProps> = ({
   books = [],
@@ -45,6 +51,8 @@ export const ListeningView: React.FC<ListeningViewProps> = ({
   vocabProgress = {},
   completedListeningIds,
   ttsRate,
+  soundEffectsEnabled = true,
+  comboAnimationsEnabled = true,
   onMarkListeningCompleted,
   onRecordQuestionResult,
   onAddWordToVocab,
@@ -195,12 +203,19 @@ export const ListeningView: React.FC<ListeningViewProps> = ({
     if (!activeItem) return;
     setSubmitted(true);
     let allCorrect = true;
+    const itemResults: boolean[] = [];
     for (const q of linkedQuestions) {
       const userAns = answers[q.id] ?? '';
       const expected = Array.isArray(q.correctAnswer) ? q.correctAnswer[0] : q.correctAnswer;
       const ok = userAns === expected;
       if (!ok) allCorrect = false;
+      itemResults.push(ok);
       onRecordQuestionResult(q, userAns, ok);
+    }
+    const maxStreak = computeMaxCorrectStreak(itemResults);
+    if (linkedQuestions.length > 0) {
+      const correct = itemResults.filter(Boolean).length;
+      playAnswerFeedbackSound(correct / linkedQuestions.length >= 0.6, maxStreak, soundEffectsEnabled);
     }
     if (allCorrect || linkedQuestions.length > 0) {
       onMarkListeningCompleted(activeItem.id);
@@ -212,6 +227,14 @@ export const ListeningView: React.FC<ListeningViewProps> = ({
         const expected = Array.isArray(q.correctAnswer) ? q.correctAnswer[0] : q.correctAnswer;
         return acc + ((answers[q.id] ?? '') === expected ? 1 : 0);
       }, 0)
+    : 0;
+  const maxCorrectStreak = submitted
+    ? computeMaxCorrectStreak(
+        linkedQuestions.map((q) => {
+          const expected = Array.isArray(q.correctAnswer) ? q.correctAnswer[0] : q.correctAnswer;
+          return (answers[q.id] ?? '') === expected;
+        }),
+      )
     : 0;
   const accuracyPct =
     submitted && linkedQuestions.length > 0
@@ -272,6 +295,21 @@ export const ListeningView: React.FC<ListeningViewProps> = ({
               <Headphones className="w-3.5 h-3.5" />
               <span>教材同步听力 ({textbookItems.length})</span>
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={categoryTab === 'mock_exam'}
+              data-testid="listening-tab-mock_exam"
+              onClick={() => handleSwitchCategory('mock_exam')}
+              className={`px-3.5 py-2 text-xs font-semibold rounded-lg border flex items-center gap-1.5 transition-colors ${
+                categoryTab === 'mock_exam'
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
+              }`}
+            >
+              <Clock className="w-3.5 h-3.5" />
+              <span>全真模拟考试</span>
+            </button>
           </div>
 
           <div className="text-xs text-slate-500">
@@ -302,6 +340,17 @@ export const ListeningView: React.FC<ListeningViewProps> = ({
                 <p className="text-xs text-amber-800">
                   系统整理北京、上海、广东、天津、重庆、南京、杭州、成都、西安、河北、安徽、河南、福建、青岛、深圳、武汉、济南、南昌、沈阳、昆明、南宁等省市高频考点真题，支持按年份、题型、地区精准检索。
                 </p>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    data-testid="listening-zhongkao-enter-mock-btn"
+                    onClick={() => handleSwitchCategory('mock_exam')}
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>开启中考全真听力模考计时（自动连播 + 答题卡暂存） →</span>
+                  </button>
+                </div>
               </div>
 
               {/* Year Filter Buttons */}
@@ -408,7 +457,18 @@ export const ListeningView: React.FC<ListeningViewProps> = ({
         )}
       </div>
 
-      {!activeItem ? (
+      {categoryTab === 'mock_exam' ? (
+        <ListeningMockExamPanel
+          listenings={listenings}
+          questions={questions}
+          defaultRate={ttsRate}
+          soundEffectsEnabled={soundEffectsEnabled}
+          comboAnimationsEnabled={comboAnimationsEnabled}
+          onRecordQuestionResult={onRecordQuestionResult}
+          onMarkListeningCompleted={onMarkListeningCompleted}
+          onExitToLibrary={() => handleSwitchCategory('zhongkao')}
+        />
+      ) : !activeItem ? (
         <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
           当前筛选条件下暂无听力材料，请尝试切换年份、题型或省市筛选条件。
         </div>
@@ -677,9 +737,16 @@ export const ListeningView: React.FC<ListeningViewProps> = ({
                       : 'bg-blue-50 border-blue-200 text-blue-900'
                   }`}
                 >
-                  <span className="font-semibold">
-                    本次客观题成绩：{correctCount} / {linkedQuestions.length} 题（正确率 {accuracyPct}%）
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold">
+                      本次客观题成绩：{correctCount} / {linkedQuestions.length} 题（正确率 {accuracyPct}%）
+                    </span>
+                    <ComboFeedbackBanner
+                      streak={maxCorrectStreak}
+                      enabled={comboAnimationsEnabled}
+                      compact
+                    />
+                  </div>
                   <span>错题已自动同步至「错题本」，可点击上方「查看听力原文」精听复盘。</span>
                 </div>
               )}

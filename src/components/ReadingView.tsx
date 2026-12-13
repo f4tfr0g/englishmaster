@@ -1,13 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  BookOpen,
+  BookmarkPlus,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Download,
+  History,
+  Languages,
   Loader2,
   Pause,
   Play,
+  RotateCcw,
   Sparkles,
+  Trash2,
   Volume2,
   XCircle,
 } from 'lucide-react';
@@ -25,7 +33,13 @@ import {
   speakEnglishText,
   stopEnglishSpeech,
 } from '../utils/audioSpeech';
+import {
+  buildLocalTranslationMarkdown,
+  extractParagraphNewVocabulary,
+  formatHistoryTimestamp,
+} from '../utils/readingTranslation';
 import { InteractiveWordText } from './InteractiveWordText';
+import { useTranslation } from '../hooks/useTranslation';
 
 interface ReadingViewProps {
   books?: TextbookVolume[];
@@ -71,12 +85,26 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
   const [genError, setGenError] = useState<string | null>(null);
   const [genSuccessMsg, setGenSuccessMsg] = useState<string | null>(null);
   const [readingSpeechState, setReadingSpeechState] = useState<'idle' | 'playing' | 'paused'>('idle');
+  const [showTranslationPanel, setShowTranslationPanel] = useState<boolean>(false);
+  const [useBuiltinFallbackZh, setUseBuiltinFallbackZh] = useState<boolean>(false);
+  const [showBilingual, setShowBilingual] = useState<boolean>(true);
+  const [activeRightTab, setActiveRightTab] = useState<'reader' | 'history'>('reader');
+  const [localSaveNotice, setLocalSaveNotice] = useState<string | null>(null);
   const speechSessionRef = useRef(0);
+  const revisitOpenPanelRef = useRef(false);
 
   useEffect(() => {
     speechSessionRef.current += 1;
     stopEnglishSpeech();
     setReadingSpeechState('idle');
+    setLocalSaveNotice(null);
+    if (revisitOpenPanelRef.current) {
+      revisitOpenPanelRef.current = false;
+      setShowTranslationPanel(true);
+    } else {
+      setShowTranslationPanel(false);
+    }
+    setUseBuiltinFallbackZh(false);
     return () => {
       speechSessionRef.current += 1;
       stopEnglishSpeech();
@@ -99,6 +127,7 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
             : readings.filter((r) => r.bookId === bookFilter);
 
   const activeArticle = filteredReadings.find((r) => r.id === selectedId) ?? filteredReadings[0];
+  const translation = useTranslation(activeArticle);
 
   const activeSentenceIndex = activeArticle
     ? Math.max(
@@ -110,6 +139,101 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
   const activeSentence = activeArticle
     ? activeArticle.sentences[activeSentenceIndex] ?? activeArticle.sentences[0]
     : undefined;
+
+  const hasBuiltinZhFallback = Boolean(
+    activeArticle?.sentences.some((s) => Boolean(s.zh && s.zh.trim())),
+  );
+
+  const handleToggleReferenceTranslation = async () => {
+    if (!activeArticle) return;
+    setActiveRightTab('reader');
+    if (showTranslationPanel) {
+      setShowTranslationPanel(false);
+      return;
+    }
+    setShowTranslationPanel(true);
+    setUseBuiltinFallbackZh(false);
+    // Automatically extracts current article English paragraphs and checks sessionStorage cache first
+    await translation.translateArticle();
+  };
+
+  const handleTranslateSingleParagraph = async (
+    paragraphId: string,
+    forceRefresh = false,
+  ) => {
+    if (!activeArticle) return;
+    setActiveRightTab('reader');
+    setUseBuiltinFallbackZh(false);
+    await translation.translateParagraph(paragraphId, { forceRefresh });
+  };
+
+  const handleDownloadLocalTranslation = () => {
+    if (!activeArticle) return;
+    const exportItems = translation.paragraphs.map((para) => {
+      const entry = translation.translationsById[para.id];
+      const textZh =
+        entry?.textZh || (useBuiltinFallbackZh || translation.isUnavailable ? para.fallbackZh : '');
+      const sourceNote = entry
+        ? entry.fromCache
+          ? '会话缓存'
+          : entry.providerLabel
+        : textZh
+          ? '内置参考译文'
+          : '待翻译';
+      return {
+        label: para.label,
+        textEn: para.textEn,
+        textZh,
+        sourceNote,
+      };
+    });
+
+    const markdown = buildLocalTranslationMarkdown(activeArticle.title, exportItems, showBilingual);
+    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    const safeName = activeArticle.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+    link.download = `${safeName}-translation.md`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setLocalSaveNotice(`已将《${activeArticle.title}》译文保存为本地文件 (${safeName}-translation.md)`);
+  };
+
+  const handleDownloadHistoryMarkdown = () => {
+    if (translation.history.length === 0) return;
+    const exportItems = translation.history.map((item) => ({
+      label: `${item.articleTitle} · ${item.paragraphLabel} (${formatHistoryTimestamp(item.translatedAt)})`,
+      textEn: item.textEn,
+      textZh: item.textZh,
+      sourceNote: item.providerLabel,
+    }));
+    const markdown = buildLocalTranslationMarkdown('阅读翻译历史记录汇总', exportItems, true);
+    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'reading-translation-history.md';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setLocalSaveNotice('已将全部翻译记录导出为本地文件 (reading-translation-history.md)');
+  };
+
+  const handleRevisitHistoryEntry = (articleId: string, paragraphId: string) => {
+    const targetArticle = readings.find((r) => r.id === articleId);
+    if (!targetArticle) return;
+    revisitOpenPanelRef.current = true;
+    setBookFilter('all');
+    setSelectedId(targetArticle.id);
+    const matchedSentence = targetArticle.sentences.find((s) => s.id === paragraphId);
+    setActiveSentenceId(matchedSentence?.id ?? targetArticle.sentences[0]?.id ?? '');
+    setActiveRightTab('reader');
+    setShowTranslationPanel(true);
+  };
 
   const handleStepSentence = (delta: -1 | 1) => {
     if (!activeArticle || activeArticle.sentences.length === 0) return;
@@ -445,71 +569,313 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
         </div>
 
         <div className="lg:col-span-8 space-y-6">
-          {!activeArticle ? (
+          {/* Reading View Settings / Mode Tabs */}
+          <div
+            role="tablist"
+            aria-label="阅读设置与记录切换"
+            className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                role="tab"
+                data-testid="reading-tab-reader"
+                aria-selected={activeRightTab === 'reader'}
+                onClick={() => setActiveRightTab('reader')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  activeRightTab === 'reader'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>精读与译文</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="reading-tab-history"
+                aria-selected={activeRightTab === 'history'}
+                onClick={() => setActiveRightTab('history')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer tabular-nums ${
+                  activeRightTab === 'history'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <History className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>翻译记录 ({translation.history.length})</span>
+              </button>
+            </div>
+            <div className="text-xs text-slate-500">
+              所有已生成译文均自动保存至本地记录，支持随时导出与回看
+            </div>
+          </div>
+
+          {activeRightTab === 'history' ? (
+            <div
+              data-testid="reading-history-panel"
+              className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+            >
+              <div className="px-5 py-4 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-base font-bold text-slate-900">
+                    本地翻译历史记录
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    按时间倒序保存近期逐段精译笔记，方便复习生词与回看原文语境
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="reading-history-export-btn"
+                    disabled={translation.history.length === 0}
+                    onClick={handleDownloadHistoryMarkdown}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>导出本地文件</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="reading-history-clear-btn"
+                    disabled={translation.history.length === 0}
+                    onClick={() => translation.clearHistory()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>清空记录</span>
+                  </button>
+                </div>
+              </div>
+
+              {localSaveNotice && (
+                <div className="px-5 py-2.5 bg-emerald-50 border-b border-emerald-200 text-xs text-emerald-800 flex items-center justify-between gap-2">
+                  <span>{localSaveNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setLocalSaveNotice(null)}
+                    className="text-emerald-700 underline cursor-pointer"
+                  >
+                    收起
+                  </button>
+                </div>
+              )}
+
+              {translation.history.length === 0 ? (
+                <div
+                  data-testid="reading-history-empty"
+                  className="p-10 text-center text-sm text-slate-500 space-y-2"
+                >
+                  <div>暂无翻译记录</div>
+                  <p className="text-xs text-slate-400">
+                    在阅读文章中点击“查看参考译文”或“精译此段”后，翻译笔记将自动保存于此。
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 max-h-[620px] overflow-y-auto">
+                  {translation.history.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      data-testid={`reading-history-item-${idx}`}
+                      className="p-5 space-y-2 hover:bg-slate-50/60 transition-colors"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-x-2 text-xs text-slate-500 tabular-nums">
+                          <span className="font-semibold text-slate-900">{item.articleTitle}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{item.paragraphLabel}</span>
+                          <span aria-hidden="true">·</span>
+                          <span data-testid={`reading-history-time-${idx}`}>
+                            {formatHistoryTimestamp(item.translatedAt)}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-blue-700">{item.providerLabel}</span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            data-testid={`reading-history-revisit-${idx}`}
+                            onClick={() =>
+                              handleRevisitHistoryEntry(item.articleId, item.paragraphId)
+                            }
+                            className="px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md whitespace-nowrap cursor-pointer"
+                          >
+                            回看原文
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`删除 ${item.articleTitle} ${item.paragraphLabel} 翻译记录`}
+                            onClick={() => translation.removeHistoryItem(item.id)}
+                            className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-600 leading-relaxed">{item.textEn}</p>
+                      <p className="text-sm text-slate-900 font-medium leading-relaxed">
+                        {item.textZh}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : !activeArticle ? (
             <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
               请从左侧选择一篇阅读短文，或点击上方按钮让 AI 为你定制生成 3 篇科普短文。
             </div>
           ) : (
             <>
               <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-                <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
-                  <div>
-                    <div className="text-xs text-slate-500 flex flex-wrap items-center gap-1.5">
-                      {activeArticle.lexile && (
-                        <span className="font-mono font-semibold text-blue-700 bg-blue-50 border border-blue-200/80 px-2 py-0.5 rounded">
-                          Lexile {activeArticle.lexile}
+                <div className="border-b border-slate-100 pb-4 space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                      <div className="text-xs text-slate-500 flex flex-wrap items-center gap-1.5">
+                        {activeArticle.lexile && (
+                          <span className="font-mono font-semibold text-blue-700 bg-blue-50 border border-blue-200/80 px-2 py-0.5 rounded">
+                            Lexile {activeArticle.lexile}
+                          </span>
+                        )}
+                        {activeArticle.source === 'AI生成' && (
+                          <span className="font-medium text-emerald-700 bg-emerald-50 border border-emerald-200/80 px-2 py-0.5 rounded">
+                            AI 定制生成
+                          </span>
+                        )}
+                        <span>
+                          {activeArticle.level} · {activeArticle.genre} · 来源：{activeArticle.source}
                         </span>
-                      )}
-                      {activeArticle.source === 'AI生成' && (
-                        <span className="font-medium text-emerald-700 bg-emerald-50 border border-emerald-200/80 px-2 py-0.5 rounded">
-                          AI 定制生成
-                        </span>
-                      )}
-                      <span>
-                        {activeArticle.level} · {activeArticle.genre} · 来源：{activeArticle.source}
-                      </span>
+                      </div>
+                      <h2 className="font-display text-xl font-bold text-slate-900 mt-1.5">
+                        {activeArticle.title}
+                      </h2>
                     </div>
-                    <h2 className="font-display text-xl font-bold text-slate-900 mt-1.5">
-                      {activeArticle.title}
-                    </h2>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        data-testid="reading-full-speak-btn"
+                        onClick={handleFullArticleSpeak}
+                        className="px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200/80 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                      >
+                        <Volume2 className="w-4 h-4" aria-hidden="true" />
+                        <span>{readingSpeechState === 'idle' ? '全文朗读' : '重新朗读'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="reading-full-pause-btn"
+                        disabled={readingSpeechState === 'idle'}
+                        onClick={handleTogglePauseSpeech}
+                        aria-label={readingSpeechState === 'paused' ? '继续全文朗读' : '暂停全文朗读'}
+                        className={`px-3.5 py-2 text-xs font-medium rounded-lg border flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                          readingSpeechState === 'paused'
+                            ? 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border-emerald-200 cursor-pointer'
+                            : readingSpeechState === 'playing'
+                              ? 'text-amber-700 bg-amber-50 hover:bg-amber-100 border-amber-200 cursor-pointer'
+                              : 'text-slate-400 bg-slate-50 border-slate-200 cursor-not-allowed'
+                        }`}
+                      >
+                        {readingSpeechState === 'paused' ? (
+                          <>
+                            <Play className="w-4 h-4" aria-hidden="true" />
+                            <span>继续</span>
+                          </>
+                        ) : (
+                          <>
+                            <Pause className="w-4 h-4" aria-hidden="true" />
+                            <span>暂停</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="reading-toggle-translation-btn"
+                        aria-expanded={showTranslationPanel}
+                        aria-busy={translation.isLoading}
+                        disabled={translation.isLoading}
+                        onClick={handleToggleReferenceTranslation}
+                        className={`px-3.5 py-2 text-xs font-medium rounded-lg border flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-75 disabled:cursor-wait ${
+                          translation.isUnavailable && translation.errorMessage
+                            ? 'text-red-800 bg-red-50 hover:bg-red-100 border-red-300'
+                            : showTranslationPanel
+                              ? 'text-white bg-slate-900 hover:bg-slate-800 border-slate-900'
+                              : 'text-slate-700 bg-white hover:bg-slate-50 border-slate-300'
+                        }`}
+                      >
+                        {translation.isLoading ? (
+                          <>
+                            <Loader2
+                              data-testid="reading-translation-spinner"
+                              className="w-4 h-4 animate-spin"
+                              aria-hidden="true"
+                            />
+                            <span>正在逐段精译...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Languages className="w-4 h-4" aria-hidden="true" />
+                            <span>{showTranslationPanel ? '隐藏参考译文' : '查看参考译文'}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      data-testid="reading-full-speak-btn"
-                      onClick={handleFullArticleSpeak}
-                      className="px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200/80 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+
+                  {/* Button-adjacent error capture UI with explicit Retry button */}
+                  {translation.isUnavailable && translation.errorMessage && (
+                    <div
+                      data-testid="reading-translation-button-error"
+                      role="alert"
+                      className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-red-900"
                     >
-                      <Volume2 className="w-4 h-4" />
-                      <span>{readingSpeechState === 'idle' ? '全文朗读' : '重新朗读'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="reading-full-pause-btn"
-                      disabled={readingSpeechState === 'idle'}
-                      onClick={handleTogglePauseSpeech}
-                      aria-label={readingSpeechState === 'paused' ? '继续全文朗读' : '暂停全文朗读'}
-                      className={`px-3.5 py-2 text-xs font-medium rounded-lg border flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
-                        readingSpeechState === 'paused'
-                          ? 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
-                          : readingSpeechState === 'playing'
-                            ? 'text-amber-700 bg-amber-50 hover:bg-amber-100 border-amber-200'
-                            : 'text-slate-400 bg-slate-50 border-slate-200 cursor-not-allowed'
-                      }`}
-                    >
-                      {readingSpeechState === 'paused' ? (
-                        <>
-                          <Play className="w-4 h-4" />
-                          <span>继续</span>
-                        </>
-                      ) : (
-                        <>
-                          <Pause className="w-4 h-4" />
-                          <span>暂停</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
+                      <div className="flex items-start gap-2 min-w-0">
+                        <AlertCircle
+                          className="w-4 h-4 text-red-600 shrink-0 mt-0.5"
+                          aria-hidden="true"
+                        />
+                        <div className="space-y-0.5">
+                          <div className="font-semibold">AI 逐段精译请求失败</div>
+                          <p className="text-red-800 leading-relaxed">
+                            {translation.errorMessage}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          data-testid="reading-translation-button-retry"
+                          disabled={translation.isLoading}
+                          onClick={() => {
+                            setShowTranslationPanel(true);
+                            setUseBuiltinFallbackZh(false);
+                            void translation.translateArticle({ forceRefresh: true });
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                        >
+                          {translation.isLoading ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                          )}
+                          <span>重试</span>
+                        </button>
+                        {hasBuiltinZhFallback && !useBuiltinFallbackZh && (
+                          <button
+                            type="button"
+                            data-testid="reading-translation-fallback-btn"
+                            onClick={() => {
+                              setShowTranslationPanel(true);
+                              setUseBuiltinFallbackZh(true);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-900 bg-white hover:bg-red-100/60 border border-red-300 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <span>改用内置参考译文</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="text-xs text-slate-500">
@@ -561,77 +927,412 @@ export const ReadingView: React.FC<ReadingViewProps> = ({
                   })}
                 </div>
 
-                {/* Sentence Analyzer Card */}
-                {activeSentence && (
+                {/* Paragraph-by-Paragraph Reference Translation Panel */}
+                {showTranslationPanel && (
                   <div
-                    data-testid="reading-sentence-analyzer"
-                    className="border border-slate-200 rounded-xl p-5 space-y-3 bg-white"
+                    data-testid="reading-translation-panel"
+                    className="border border-slate-200 rounded-xl bg-white overflow-hidden"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                      <div className="flex items-center gap-2">
-                        <span className="px-2 py-0.5 text-xs font-mono font-semibold bg-blue-50 text-blue-700 border border-blue-200 rounded">
-                          第 {activeSentenceIndex + 1} / {activeArticle.sentences.length} 句
-                        </span>
-                        <span className="text-xs font-medium text-blue-700">
-                          逐句精讲 · {activeSentence.structureLabel}
-                        </span>
+                    <div className="px-5 py-3.5 bg-slate-50/80 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <h3 className="text-sm font-semibold text-slate-900">
+                            逐段精译参考译文
+                          </h3>
+                          <span className="text-xs text-slate-400" aria-hidden="true">
+                            ·
+                          </span>
+                          <span
+                            data-testid="reading-translation-meta"
+                            className="text-xs text-slate-600 tabular-nums"
+                          >
+                            已自动读取本文 {translation.paragraphs.length} 段英文原文
+                            {translation.status === 'cached'
+                              ? ' · 全部命中本次会话缓存（零重复请求）'
+                              : translation.cachedCount > 0
+                                ? ` · 会话缓存命中 ${translation.cachedCount} 段`
+                                : translation.providerLabel
+                                  ? ` · ${translation.providerLabel}`
+                                  : ''}
+                          </span>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                         <button
                           type="button"
-                          data-testid="reading-prev-sentence"
-                          disabled={activeSentenceIndex <= 0}
-                          onClick={() => handleStepSentence(-1)}
-                          className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg flex items-center gap-1 transition-colors"
+                          role="switch"
+                          aria-checked={showBilingual}
+                          data-testid="reading-bilingual-toggle"
+                          onClick={() => setShowBilingual((prev) => !prev)}
+                          className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >
-                          <ChevronLeft className="w-3.5 h-3.5" />
-                          <span>上一句</span>
+                          <span
+                            aria-hidden="true"
+                            className={`w-7 h-4 rounded-full relative transition-colors ${
+                              showBilingual ? 'bg-blue-600' : 'bg-slate-300'
+                            }`}
+                          >
+                            <span
+                              className={`absolute top-0.5 w-3 h-3 rounded-full bg-white transition-transform ${
+                                showBilingual ? 'left-3.5' : 'left-0.5'
+                              }`}
+                            />
+                          </span>
+                          <span>显示双语对照</span>
                         </button>
                         <button
                           type="button"
-                          data-testid="reading-next-sentence"
-                          disabled={activeSentenceIndex >= activeArticle.sentences.length - 1}
-                          onClick={() => handleStepSentence(1)}
-                          className="px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200/80 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg flex items-center gap-1 transition-colors"
+                          data-testid="reading-translation-download-btn"
+                          onClick={handleDownloadLocalTranslation}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >
-                          <span>下一句</span>
-                          <ChevronRight className="w-3.5 h-3.5" />
+                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>保存译文到本地</span>
                         </button>
                         <button
                           type="button"
-                          onClick={() => speakEnglishText(activeSentence.en, ttsRate)}
-                          aria-label="朗读当前选中句子"
-                          className="p-1.5 text-slate-500 hover:text-blue-600 rounded-lg hover:bg-slate-100"
+                          data-testid="reading-translation-refresh-btn"
+                          disabled={translation.isLoading}
+                          onClick={() => {
+                            setUseBuiltinFallbackZh(false);
+                            void translation.translateArticle({ forceRefresh: true });
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
                         >
-                          <Volume2 className="w-4 h-4" />
+                          {translation.isLoading ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                          )}
+                          <span>重新生成全篇译文</span>
                         </button>
                       </div>
                     </div>
-                    <div
-                      data-testid="reading-active-sentence-en"
-                      className="text-base font-medium text-slate-900 leading-relaxed"
-                    >
-                      {activeSentence.en}
+
+                    {localSaveNotice && (
+                      <div
+                        data-testid="reading-local-save-notice"
+                        className="px-5 py-2.5 bg-emerald-50 border-b border-emerald-200 text-xs text-emerald-800 flex items-center justify-between gap-2"
+                      >
+                        <span>{localSaveNotice}</span>
+                        <button
+                          type="button"
+                          onClick={() => setLocalSaveNotice(null)}
+                          className="text-emerald-700 underline cursor-pointer"
+                        >
+                          关闭
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Paragraph List */}
+                    <div className="divide-y divide-slate-100">
+                      {translation.paragraphs.map((para, idx) => {
+                        const entry = translation.translationsById[para.id];
+                        const isParaLoading = translation.loadingParagraphIds.includes(para.id);
+                        const displayZh =
+                          entry?.textZh ||
+                          (useBuiltinFallbackZh || translation.isUnavailable
+                            ? para.fallbackZh
+                            : '');
+                        const sourceNote = entry
+                          ? entry.fromCache
+                            ? '会话缓存'
+                            : entry.providerLabel
+                          : displayZh
+                            ? '内置参考译文'
+                            : '待生成';
+                        const extractedVocab = extractParagraphNewVocabulary(
+                          para.textEn,
+                          para.keyWords,
+                          vocabulary,
+                          vocabProgress,
+                          activeArticle.bookId ?? '8a',
+                          activeArticle.unitId ?? activeArticle.id,
+                        );
+
+                        return (
+                          <div
+                            key={para.id}
+                            data-testid={`reading-translation-item-${idx}`}
+                            className="px-5 py-3.5 space-y-2"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-x-2 text-xs text-slate-500 tabular-nums">
+                                <span className="font-semibold text-slate-800">{para.label}</span>
+                                <span aria-hidden="true">·</span>
+                                <span
+                                  data-testid={`reading-translation-source-${idx}`}
+                                  className={
+                                    entry?.fromCache
+                                      ? 'text-emerald-700 font-medium'
+                                      : entry
+                                        ? 'text-blue-700 font-medium'
+                                        : 'text-slate-500'
+                                  }
+                                >
+                                  {sourceNote}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-slate-400">
+                                  {showBilingual ? '双语对照' : '纯译文'}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                data-testid={`reading-translate-paragraph-${idx}`}
+                                disabled={isParaLoading}
+                                onClick={() =>
+                                  void handleTranslateSingleParagraph(para.id, Boolean(entry))
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-blue-700 bg-slate-50 hover:bg-blue-50 border border-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                              >
+                                {isParaLoading ? (
+                                  <>
+                                    <Loader2
+                                      className="w-3 h-3 animate-spin"
+                                      aria-hidden="true"
+                                    />
+                                    <span>翻译中...</span>
+                                  </>
+                                ) : (
+                                  <span>{entry ? '重新精译此段' : '精译此段'}</span>
+                                )}
+                              </button>
+                            </div>
+
+                            {showBilingual && (
+                              <p
+                                data-testid={`reading-translation-en-${idx}`}
+                                className="text-xs text-slate-600 leading-relaxed bg-slate-50/70 px-3 py-2 rounded-lg border border-slate-100"
+                              >
+                                {para.textEn}
+                              </p>
+                            )}
+
+                            {isParaLoading && !displayZh ? (
+                              <div className="flex items-center gap-2 text-xs text-blue-700 py-1">
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                                <span>正在自动发送该段英文原文至 AI 进行精译...</span>
+                              </div>
+                            ) : displayZh ? (
+                              <p
+                                data-testid={`reading-translation-zh-${idx}`}
+                                className="text-sm text-slate-900 leading-relaxed font-medium"
+                              >
+                                {displayZh}
+                              </p>
+                            ) : (
+                              <p className="text-xs text-slate-400">
+                                点击右侧“精译此段”即可自动读取本段英文并生成中文参考译文。
+                              </p>
+                            )}
+
+                            {/* Auto-extracted New Vocabulary & One-Click Study Plan Adder */}
+                            {extractedVocab.length > 0 && (
+                              <div
+                                data-testid={`reading-translation-vocab-extract-${idx}`}
+                                className="pt-2 border-t border-slate-100 space-y-1.5"
+                              >
+                                <div className="text-xs text-slate-500 flex items-center gap-1.5">
+                                  <span className="font-medium text-slate-700">本段自动提取词汇</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="tabular-nums">
+                                    共识别 {extractedVocab.length} 词（新词 {extractedVocab.filter((v) => !v.isInStudyPlan).length} 个）
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap gap-2">
+                                  {extractedVocab.map((item) => (
+                                    <div
+                                      key={item.vocabWord.id}
+                                      className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-lg border text-xs ${
+                                        item.isInStudyPlan
+                                          ? 'bg-emerald-50/60 border-emerald-200 text-emerald-900'
+                                          : 'bg-amber-50/60 border-amber-200 text-slate-800'
+                                      }`}
+                                    >
+                                      <span className="font-semibold text-slate-900">
+                                        {item.vocabWord.word}
+                                      </span>
+                                      <span className="text-slate-600">{item.vocabWord.meaningZh}</span>
+                                      <span
+                                        className={`text-[11px] font-medium ${
+                                          item.isInStudyPlan ? 'text-emerald-700' : 'text-amber-700'
+                                        }`}
+                                      >
+                                        {item.isInStudyPlan ? '已入计划' : '新词'}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        data-testid={`reading-vocab-add-btn-${item.vocabWord.id}`}
+                                        disabled={item.isInStudyPlan}
+                                        onClick={() => onAddWordToVocab?.(item.vocabWord)}
+                                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${
+                                          item.isInStudyPlan
+                                            ? 'text-emerald-700 bg-white/80 cursor-default'
+                                            : 'text-white bg-blue-600 hover:bg-blue-700 cursor-pointer'
+                                        }`}
+                                      >
+                                        {item.isInStudyPlan ? (
+                                          <>
+                                            <Check className="w-3 h-3" aria-hidden="true" />
+                                            <span>已加入</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <BookmarkPlus className="w-3 h-3" aria-hidden="true" />
+                                            <span>加入学习计划</span>
+                                          </>
+                                        )}
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
-                    {activeSentence.zh && (
-                      <div className="text-base text-slate-700 leading-relaxed">
-                        {activeSentence.zh}
-                      </div>
-                    )}
-                    {activeSentence.grammarNote && (
-                      <div className="text-xs text-slate-600 bg-slate-50 rounded-lg p-3">
-                        <strong>语法结构解析：</strong>
-                        {activeSentence.grammarNote}
-                      </div>
-                    )}
-                    {activeSentence.keyWords.length > 0 && (
-                      <div className="text-xs text-slate-600">
-                        <strong>句中词汇：</strong>
-                        {activeSentence.keyWords.map((kw) => `${kw.word} (${kw.meaning})`).join(' · ')}
-                      </div>
-                    )}
                   </div>
                 )}
+
+                {/* Sentence Analyzer Card */}
+                {activeSentence && (() => {
+                  const activeAiTranslation = translation.translationsById[activeSentence.id];
+                  const isActiveParaLoading = translation.loadingParagraphIds.includes(
+                    activeSentence.id,
+                  );
+                  return (
+                    <div
+                      data-testid="reading-sentence-analyzer"
+                      className="border border-slate-200 rounded-xl p-5 space-y-3 bg-white"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 text-xs font-mono font-semibold bg-blue-50 text-blue-700 border border-blue-200 rounded">
+                            第 {activeSentenceIndex + 1} / {activeArticle.sentences.length} 句
+                          </span>
+                          <span className="text-xs font-medium text-blue-700">
+                            逐句精讲 · {activeSentence.structureLabel}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            data-testid="reading-translate-active-paragraph-btn"
+                            disabled={isActiveParaLoading}
+                            onClick={() =>
+                              void handleTranslateSingleParagraph(activeSentence.id, false)
+                            }
+                            className="px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200/80 disabled:opacity-60 rounded-lg flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                          >
+                            {isActiveParaLoading ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                                <span>精译中...</span>
+                              </>
+                            ) : (
+                              <>
+                                <Languages className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>
+                                  {activeAiTranslation ? '已精译（会话缓存）' : 'AI 精译本段'}
+                                </span>
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="reading-prev-sentence"
+                            disabled={activeSentenceIndex <= 0}
+                            onClick={() => handleStepSentence(-1)}
+                            className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg flex items-center gap-1 transition-colors"
+                          >
+                            <ChevronLeft className="w-3.5 h-3.5" />
+                            <span>上一句</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="reading-next-sentence"
+                            disabled={activeSentenceIndex >= activeArticle.sentences.length - 1}
+                            onClick={() => handleStepSentence(1)}
+                            className="px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200/80 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg flex items-center gap-1 transition-colors"
+                          >
+                            <span>下一句</span>
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => speakEnglishText(activeSentence.en, ttsRate)}
+                            aria-label="朗读当前选中句子"
+                            className="p-1.5 text-slate-500 hover:text-blue-600 rounded-lg hover:bg-slate-100"
+                          >
+                            <Volume2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                      <div
+                        data-testid="reading-active-sentence-en"
+                        className="text-base font-medium text-slate-900 leading-relaxed"
+                      >
+                        {activeSentence.en}
+                      </div>
+                      {activeAiTranslation ? (
+                        <div
+                          data-testid="reading-active-sentence-ai-zh"
+                          className="space-y-1 bg-blue-50/50 border border-blue-100 rounded-lg px-3.5 py-2.5"
+                        >
+                          <div className="text-xs text-slate-500 flex items-center gap-x-2">
+                            <span className="font-medium text-blue-700">AI 精译参考</span>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              {activeAiTranslation.fromCache
+                                ? '已从本次会话缓存读取'
+                                : activeAiTranslation.providerLabel}
+                            </span>
+                          </div>
+                          <div className="text-base text-slate-900 leading-relaxed">
+                            {activeAiTranslation.textZh}
+                          </div>
+                        </div>
+                      ) : activeSentence.zh ? (
+                        <div className="text-base text-slate-700 leading-relaxed">
+                          {activeSentence.zh}
+                        </div>
+                      ) : null}
+                      {!showTranslationPanel && translation.isUnavailable && (
+                        <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            AI 精译服务暂不可用：{translation.errorMessage}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleTranslateSingleParagraph(activeSentence.id, true)
+                            }
+                            className="font-medium text-amber-900 underline whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            自动注入原文重试
+                          </button>
+                        </div>
+                      )}
+                      {activeSentence.grammarNote && (
+                        <div className="text-xs text-slate-600 bg-slate-50 rounded-lg p-3">
+                          <strong>语法结构解析：</strong>
+                          {activeSentence.grammarNote}
+                        </div>
+                      )}
+                      {activeSentence.keyWords.length > 0 && (
+                        <div className="text-xs text-slate-600">
+                          <strong>句中词汇：</strong>
+                          {activeSentence.keyWords
+                            .map((kw) => `${kw.word} (${kw.meaning})`)
+                            .join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {activeArticle.keyPhrases.length > 0 && (
                   <div className="text-xs text-slate-600">

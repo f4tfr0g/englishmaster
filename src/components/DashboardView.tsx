@@ -52,6 +52,9 @@ import { DashboardQuickSettingsPanel } from './DashboardQuickSettingsPanel';
 import { ZhongkaoCountdownBanner } from './ZhongkaoCountdownBanner';
 import { StudyProgressRechartsCard } from './StudyProgressRechartsCard';
 import { EbbinghausReviewReminderCard } from './EbbinghausReviewReminderCard';
+import { KnowledgeTreeNavCard } from './KnowledgeTreeNavCard';
+import { SmartReviewRecommendationsCard } from './SmartReviewRecommendationsCard';
+import type { KnowledgeMasteryRecord } from '../engine/knowledgeMastery';
 
 interface DashboardViewProps {
   settings: UserSettings;
@@ -74,11 +77,13 @@ interface DashboardViewProps {
   quizAttempts: QuizAttemptRecord[];
   studyLogs: StudySessionLog[];
   pronunciationScores?: PronunciationScoreRecord[];
+  knowledgeMastery?: Record<string, KnowledgeMasteryRecord>;
   savedStudyPlan?: AiStudyPlanResponse;
   onSaveStudyPlan?: (plan: AiStudyPlanResponse) => void;
   onNavigate: (section: NavSectionId) => void;
   onOpenBook: (bookId: BookId) => void;
   onOpenUnit: (unitId: string) => void;
+  onOpenGrammar?: (grammarId: string) => void;
   onOpenVocabReview?: (options?: VocabReviewJumpOptions) => void;
   onRecordVocabReview: (wordId: string, isCorrect: boolean) => void;
   onUpdateSettings?: (next: UserSettings) => void;
@@ -105,11 +110,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   quizAttempts,
   studyLogs,
   pronunciationScores = [],
+  knowledgeMastery = {},
   savedStudyPlan,
   onSaveStudyPlan,
   onNavigate,
   onOpenBook,
   onOpenUnit,
+  onOpenGrammar,
   onOpenVocabReview,
   onRecordVocabReview,
   onUpdateSettings,
@@ -420,6 +427,39 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </section>
 
+      {/* Smart Review Recommendations Card (Top 10 Weakest Knowledge Points & Words) */}
+      <SmartReviewRecommendationsCard
+        grammar={grammar}
+        units={units}
+        vocabulary={vocabulary}
+        vocabProgress={vocabProgress}
+        mistakes={mistakes}
+        completedGrammarIds={completedGrammarIds}
+        unitProgress={unitProgress}
+        knowledgeMastery={knowledgeMastery}
+        currentBookId={settings.currentBookId}
+        onOpenGrammar={(gid) => (onOpenGrammar ? onOpenGrammar(gid) : onNavigate('grammar'))}
+        onOpenUnit={onOpenUnit}
+        onOpenVocabReview={onOpenVocabReview}
+        onNavigate={onNavigate}
+      />
+
+      {/* Visual Knowledge Mastery Tree Navigation Bar */}
+      <KnowledgeTreeNavCard
+        books={books}
+        units={units}
+        grammar={grammar}
+        vocabulary={vocabulary}
+        unitProgress={unitProgress}
+        vocabProgress={vocabProgress}
+        completedGrammarIds={completedGrammarIds}
+        mistakes={mistakes}
+        knowledgeMastery={knowledgeMastery}
+        currentBookId={settings.currentBookId}
+        onOpenGrammar={(gid) => (onOpenGrammar ? onOpenGrammar(gid) : onNavigate('grammar'))}
+        onOpenUnit={onOpenUnit}
+      />
+
       {/* Quick TTS Speed & Accent Settings Panel */}
       {onUpdateSettings && (
         <DashboardQuickSettingsPanel
@@ -544,6 +584,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         vocabProgress={vocabProgress}
         currentBookId={currentBook.id}
         ttsRate={settings.ttsRate}
+        soundEffectsEnabled={settings.soundEffectsEnabled ?? true}
+        comboAnimationsEnabled={settings.comboAnimationsEnabled ?? true}
         onRecordVocabReview={onRecordVocabReview}
         onGoToVocabulary={() => onNavigate('vocabulary')}
       />

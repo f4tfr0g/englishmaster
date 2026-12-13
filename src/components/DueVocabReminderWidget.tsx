@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { ArrowRight, BellRing, CheckCircle2, Clock, Play } from 'lucide-react';
+import { ArrowRight, BellRing, CheckCircle2, Clock, Headphones, Play } from 'lucide-react';
 import type { VocabProgressRecord, VocabularyWord } from '../types/learning';
 import {
   formatOverdueDurationZh,
@@ -9,7 +9,7 @@ import {
 export interface VocabReviewJumpOptions {
   statusFilter?: 'all' | 'due' | 'favorites' | 'hard';
   sortMode?: 'default' | 'error_desc' | 'mastery_asc' | 'mastery_desc' | 'due_first';
-  mode?: 'browse' | 'en_to_zh' | 'zh_to_en' | 'listen_pick' | 'spelling';
+  mode?: 'browse' | 'flashcard' | 'en_to_zh' | 'zh_to_en' | 'listen_pick' | 'spelling' | 'dictation';
   wordId?: string;
 }
 
@@ -161,23 +161,55 @@ export const DueVocabReminderWidget: React.FC<DueVocabReminderWidgetProps> = ({
                 <Play className="w-3.5 h-3.5" />
                 <span>快速抽测</span>
               </button>
+              <button
+                type="button"
+                data-testid="due-reminder-dictation-btn"
+                onClick={() =>
+                  onJumpToReview({
+                    statusFilter: 'due',
+                    sortMode: 'due_first',
+                    mode: 'dictation',
+                  })
+                }
+                className="px-3.5 py-2 text-sm font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5"
+              >
+                <Headphones className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>盲听听写</span>
+              </button>
             </>
           ) : (
-            <button
-              type="button"
-              data-testid="due-reminder-start-btn"
-              onClick={() =>
-                onJumpToReview({
-                  statusFilter: 'all',
-                  sortMode: 'due_first',
-                  mode: 'browse',
-                })
-              }
-              className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 flex items-center gap-2"
-            >
-              <span>前往单词复习中心</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
+            <>
+              <button
+                type="button"
+                data-testid="due-reminder-dictation-btn"
+                onClick={() =>
+                  onJumpToReview({
+                    statusFilter: 'all',
+                    sortMode: 'due_first',
+                    mode: 'dictation',
+                  })
+                }
+                className="px-3.5 py-2 text-sm font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5"
+              >
+                <Headphones className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>盲听听写</span>
+              </button>
+              <button
+                type="button"
+                data-testid="due-reminder-start-btn"
+                onClick={() =>
+                  onJumpToReview({
+                    statusFilter: 'all',
+                    sortMode: 'due_first',
+                    mode: 'browse',
+                  })
+                }
+                className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 flex items-center gap-2"
+              >
+                <span>前往单词复习中心</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </>
           )}
         </div>
       </div>

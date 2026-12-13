@@ -34,6 +34,7 @@ import {
   type EbbinghausReviewTask,
   type EbbinghausStageDays,
 } from '../utils/ebbinghausReminder';
+import { getChartThemePalette, useDocumentThemeMode } from '../utils/theme';
 
 interface EbbinghausReviewReminderCardProps {
   vocabulary: VocabularyWord[];
@@ -91,6 +92,8 @@ export const EbbinghausReviewReminderCard: React.FC<EbbinghausReviewReminderCard
   onOpenUnit,
   onOpenVocabReview,
 }) => {
+  const themeMode = useDocumentThemeMode();
+  const chartPalette = useMemo(() => getChartThemePalette(themeMode), [themeMode]);
   const [reminderState, setReminderState] = useState<EbbinghausReminderState>(() =>
     loadEbbinghausReminderState()
   );
@@ -353,17 +356,17 @@ export const EbbinghausReviewReminderCard: React.FC<EbbinghausReviewReminderCard
                   className="w-full h-28 overflow-visible"
                 >
                   {/* Subtle horizontal reference gridlines */}
-                  <line x1="28" y1="20" x2="386" y2="20" stroke="#e2e8f0" strokeWidth="1" />
-                  <line x1="28" y1="54" x2="386" y2="54" stroke="#e2e8f0" strokeWidth="1" />
-                  <line x1="28" y1="88" x2="386" y2="88" stroke="#cbd5e1" strokeWidth="1" />
+                  <line x1="28" y1="20" x2="386" y2="20" stroke={chartPalette.gridStroke} strokeWidth="1" />
+                  <line x1="28" y1="54" x2="386" y2="54" stroke={chartPalette.gridStroke} strokeWidth="1" />
+                  <line x1="28" y1="88" x2="386" y2="88" stroke={chartPalette.axisStroke} strokeWidth="1" />
 
-                  <text x="2" y="24" fontSize="10" fill="#64748b" fontFamily="monospace">
+                  <text x="2" y="24" fontSize="10" fill={chartPalette.tickFill} fontFamily="monospace">
                     90%
                   </text>
-                  <text x="2" y="58" fontSize="10" fill="#64748b" fontFamily="monospace">
+                  <text x="2" y="58" fontSize="10" fill={chartPalette.tickFill} fontFamily="monospace">
                     55%
                   </text>
-                  <text x="2" y="92" fontSize="10" fill="#64748b" fontFamily="monospace">
+                  <text x="2" y="92" fontSize="10" fill={chartPalette.tickFill} fontFamily="monospace">
                     20%
                   </text>
 
@@ -371,7 +374,7 @@ export const EbbinghausReviewReminderCard: React.FC<EbbinghausReviewReminderCard
                   <path
                     d="M 32 16 C 48 56, 78 72, 132 79 C 200 84, 290 86, 378 87"
                     fill="none"
-                    stroke="#94a3b8"
+                    stroke={chartPalette.tickFill}
                     strokeWidth="1.5"
                     strokeDasharray="4 4"
                   />
@@ -380,7 +383,7 @@ export const EbbinghausReviewReminderCard: React.FC<EbbinghausReviewReminderCard
                   <path
                     d="M 32 16 Q 45 50 58 68 L 62 24 Q 95 44 132 54 L 136 22 Q 174 36 214 42 L 218 20 Q 256 26 296 30 L 300 18 Q 336 20 374 21"
                     fill="none"
-                    stroke="#2563eb"
+                    stroke={chartPalette.isNight ? '#60a5fa' : '#2563eb'}
                     strokeWidth="2"
                     strokeLinecap="round"
                     strokeLinejoin="round"
@@ -392,14 +395,23 @@ export const EbbinghausReviewReminderCard: React.FC<EbbinghausReviewReminderCard
                     const cy = STAGE_Y_COORDS[bucket.stageDays];
                     const isSelected = selectedStage === bucket.stageDays;
                     const hasItems = bucket.totalCount > 0;
+                    const accentBlue = chartPalette.isNight ? '#60a5fa' : '#2563eb';
                     return (
                       <g key={bucket.stageDays}>
                         <circle
                           cx={cx}
                           cy={cy}
                           r={isSelected ? 6 : hasItems ? 5 : 3.5}
-                          fill={isSelected ? '#1d4ed8' : hasItems ? '#2563eb' : '#ffffff'}
-                          stroke="#2563eb"
+                          fill={
+                            isSelected
+                              ? chartPalette.isNight
+                                ? '#93c5fd'
+                                : '#1d4ed8'
+                              : hasItems
+                                ? accentBlue
+                                : chartPalette.cardBg
+                          }
+                          stroke={accentBlue}
                           strokeWidth="2"
                         />
                         <text
@@ -408,7 +420,7 @@ export const EbbinghausReviewReminderCard: React.FC<EbbinghausReviewReminderCard
                           textAnchor="middle"
                           fontSize="10"
                           fontWeight={isSelected ? '700' : '500'}
-                          fill={isSelected ? '#1e3a8a' : '#475569'}
+                          fill={isSelected ? chartPalette.strongTickFill : chartPalette.tickFill}
                         >
                           {bucket.shortLabel}
                         </text>
@@ -625,6 +637,23 @@ export const EbbinghausReviewReminderCard: React.FC<EbbinghausReviewReminderCard
                       <Clock className="w-3.5 h-3.5" aria-hidden="true" />
                       {isSnoozed ? '恢复提醒' : '稍后提醒'}
                     </button>
+
+                    {task.kind === 'vocab_review' && onOpenVocabReview && (
+                      <button
+                        type="button"
+                        data-testid={`ebbinghaus-dictation-${task.id}`}
+                        onClick={() =>
+                          onOpenVocabReview({
+                            statusFilter: task.hasDueItems ? 'due' : 'all',
+                            sortMode: task.hasDueItems ? 'due_first' : 'default',
+                            mode: 'dictation',
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        盲听听写
+                      </button>
+                    )}
 
                     <button
                       type="button"

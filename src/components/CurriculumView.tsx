@@ -7,6 +7,7 @@ import {
   ChevronUp,
   ClipboardCheck,
   FileText,
+  Layers,
   Save,
   Volume2,
 } from 'lucide-react';
@@ -19,10 +20,12 @@ import type {
   TextbookVolume,
   UnitProgressState,
   UnitStatus,
+  VocabProgressRecord,
   VocabularyWord,
 } from '../types/learning';
 import { computeBookCompletionStats } from '../utils/curriculumData';
 import { speakEnglishText } from '../utils/audioSpeech';
+import { UnitQuickDictationCard } from './UnitQuickDictationCard';
 
 interface CurriculumViewProps {
   books: TextbookVolume[];
@@ -33,10 +36,13 @@ interface CurriculumViewProps {
   selectedBookId: BookId;
   selectedUnitId: string | null;
   unitProgress: Record<string, UnitProgressState>;
+  vocabProgress?: Record<string, VocabProgressRecord>;
   ttsRate: number;
+  soundEffectsEnabled?: boolean;
   onSelectBook: (bookId: BookId) => void;
   onSelectUnit: (unitId: string | null) => void;
   onUpdateUnitProgress: (unitId: string, patch: Partial<UnitProgressState>) => void;
+  onRecordVocabReview?: (wordId: string, isCorrect: boolean) => void;
   onStartUnitQuiz: (unitId: string) => void;
   onNavigateModule: (section: NavSectionId) => void;
 }
@@ -57,10 +63,13 @@ export const CurriculumView: React.FC<CurriculumViewProps> = ({
   selectedBookId,
   selectedUnitId,
   unitProgress,
+  vocabProgress = {},
   ttsRate,
+  soundEffectsEnabled = true,
   onSelectBook,
   onSelectUnit,
   onUpdateUnitProgress,
+  onRecordVocabReview,
   onStartUnitQuiz,
   onNavigateModule,
 }) => {
@@ -78,6 +87,9 @@ export const CurriculumView: React.FC<CurriculumViewProps> = ({
   const [selectedDramaId, setSelectedDramaId] = useState<string | null>(null);
   const [selectedReadingPlusUnitId, setSelectedReadingPlusUnitId] = useState<string | null>(null);
   const [selectedListeningUnitId, setSelectedListeningUnitId] = useState<string | null>(null);
+  const [quickDictationExpanded, setQuickDictationExpanded] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
+  );
 
   React.useEffect(() => {
     setSelectedDramaId(null);
@@ -142,7 +154,7 @@ export const CurriculumView: React.FC<CurriculumViewProps> = ({
     ];
 
     return (
-      <div className="space-y-6">
+      <div className="space-y-6 pb-20">
         {/* Top Back + Unit Status Bar */}
         <div className="flex flex-wrap items-center justify-between gap-4 bg-white border border-slate-200 rounded-xl p-5">
           <div className="flex items-center gap-3 min-w-0">
@@ -451,17 +463,28 @@ export const CurriculumView: React.FC<CurriculumViewProps> = ({
 
           {/* Unit Vocabulary Preview */}
           <div className="pt-2">
-            <div className="flex items-center justify-between mb-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
               <span className="text-base font-medium text-slate-800">
                 本单元关联词库 ({unitWords.length} 词)
               </span>
-              <button
-                type="button"
-                onClick={() => onNavigateModule('vocabulary')}
-                className="text-sm font-medium text-blue-600 hover:text-blue-700"
-              >
-                进入单词学习中心
-              </button>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  data-testid="unit-vocab-quick-dictation-trigger"
+                  onClick={() => setQuickDictationExpanded((prev) => !prev)}
+                  className="px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>{quickDictationExpanded ? '隐藏闪卡快测' : '打开闪卡快测'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigateModule('vocabulary')}
+                  className="text-sm font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap"
+                >
+                  进入单词学习中心
+                </button>
+              </div>
             </div>
             {unitWords.length === 0 ? (
               <div className="text-sm text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-4">
@@ -783,6 +806,20 @@ export const CurriculumView: React.FC<CurriculumViewProps> = ({
             <span>{unitQuestions.length > 0 ? '开始本单元检测' : '前往练习中心'}</span>
           </button>
         </section>
+
+        <UnitQuickDictationCard
+          unitId={activeUnit.id}
+          unitNumber={activeUnit.unitNumber}
+          unitTitle={activeUnit.title}
+          unitWords={unitWords}
+          vocabProgress={vocabProgress}
+          ttsRate={ttsRate}
+          soundEffectsEnabled={soundEffectsEnabled}
+          isExpanded={quickDictationExpanded}
+          onToggleExpanded={setQuickDictationExpanded}
+          onRecordVocabReview={onRecordVocabReview}
+          onOpenVocabularyCenter={() => onNavigateModule('vocabulary')}
+        />
       </div>
     );
   }

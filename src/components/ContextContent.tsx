@@ -7,6 +7,8 @@ import {
   Headphones,
   Languages,
   Loader2,
+  Pause,
+  Play,
   Square,
   Volume2,
 } from 'lucide-react';
@@ -15,7 +17,12 @@ import {
   type ContextContentQuestionLike,
   type QuizMaterialSources,
 } from '../utils/quizMaterialResolver';
-import { speakEnglishText, stopEnglishSpeech } from '../utils/audioSpeech';
+import {
+  pauseEnglishSpeech,
+  resumeEnglishSpeech,
+  speakEnglishText,
+  stopEnglishSpeech,
+} from '../utils/audioSpeech';
 
 export interface ContextContentProps {
   /** 题目对象（支持 QuizQuestion 或 CorePracticeEngine 的 PracticeExercise/BaseExercise） */
@@ -71,10 +78,12 @@ export const ContextContent: React.FC<ContextContentProps> = ({
   const [showTranslation, setShowTranslation] = useState(false);
   const [hideListeningScript, setHideListeningScript] = useState(false);
   const [slowPronPlayback, setSlowPronPlayback] = useState(false);
-  const [isPlayingAudio, setIsPlayingAudio] = useState(false);
+  const [speechState, setSpeechState] = useState<'idle' | 'playing' | 'paused'>('idle');
   const [playingLineIdx, setPlayingLineIdx] = useState<number | null>(null);
   const [audioNotice, setAudioNotice] = useState<string | null>(null);
   const playbackRunIdRef = useRef(0);
+
+  const isPlayingAudio = speechState !== 'idle';
 
   const normalized = useMemo(
     () => extractContextContentFromQuestion(question, fallbackSources),
@@ -84,8 +93,18 @@ export const ContextContent: React.FC<ContextContentProps> = ({
   const stopAudio = () => {
     playbackRunIdRef.current += 1;
     stopEnglishSpeech();
-    setIsPlayingAudio(false);
+    setSpeechState('idle');
     setPlayingLineIdx(null);
+  };
+
+  const handleTogglePauseReading = () => {
+    if (speechState === 'playing') {
+      pauseEnglishSpeech();
+      setSpeechState('paused');
+    } else if (speechState === 'paused') {
+      resumeEnglishSpeech();
+      setSpeechState('playing');
+    }
   };
 
   useEffect(() => {
@@ -110,22 +129,22 @@ export const ContextContent: React.FC<ContextContentProps> = ({
     stopAudio();
     const runId = playbackRunIdRef.current;
     const text = normalized.reading.sentences.map((s) => s.en).join(' ');
-    setIsPlayingAudio(true);
+    setSpeechState('playing');
     setAudioNotice(null);
     const res = speakEnglishText(text, ttsRate * rateMultiplier, undefined, {
       onEnd: () => {
         if (playbackRunIdRef.current === runId) {
-          setIsPlayingAudio(false);
+          setSpeechState('idle');
         }
       },
       onError: () => {
         if (playbackRunIdRef.current === runId) {
-          setIsPlayingAudio(false);
+          setSpeechState('idle');
         }
       },
     });
     if (!res.ok) {
-      setIsPlayingAudio(false);
+      setSpeechState('idle');
       setAudioNotice(res.reason ?? '当前浏览器不支持语音播放，请直接阅读英文原文。');
     }
   };
@@ -137,13 +156,13 @@ export const ContextContent: React.FC<ContextContentProps> = ({
     const lines = normalized.listening.scriptLines;
     if (lines.length === 0) return;
 
-    setIsPlayingAudio(true);
+    setSpeechState('playing');
     setAudioNotice(null);
 
     const speakLineAt = (idx: number) => {
       if (playbackRunIdRef.current !== runId) return;
       if (idx >= lines.length) {
-        setIsPlayingAudio(false);
+        setSpeechState('idle');
         setPlayingLineIdx(null);
         return;
       }
@@ -156,13 +175,13 @@ export const ContextContent: React.FC<ContextContentProps> = ({
         },
         onError: () => {
           if (playbackRunIdRef.current === runId) {
-            setIsPlayingAudio(false);
+            setSpeechState('idle');
             setPlayingLineIdx(null);
           }
         },
       });
       if (!res.ok) {
-        setIsPlayingAudio(false);
+        setSpeechState('idle');
         setPlayingLineIdx(null);
         setAudioNotice(res.reason ?? '当前浏览器不支持语音播放，请对照下方听力原文作答。');
       }
@@ -176,22 +195,22 @@ export const ContextContent: React.FC<ContextContentProps> = ({
     const runId = playbackRunIdRef.current;
     const rate =
       useSlowToggle && slowPronPlayback ? Math.max(0.65, ttsRate * 0.78) : ttsRate;
-    setIsPlayingAudio(true);
+    setSpeechState('playing');
     setAudioNotice(null);
     const res = speakEnglishText(text, rate, undefined, {
       onEnd: () => {
         if (playbackRunIdRef.current === runId) {
-          setIsPlayingAudio(false);
+          setSpeechState('idle');
         }
       },
       onError: () => {
         if (playbackRunIdRef.current === runId) {
-          setIsPlayingAudio(false);
+          setSpeechState('idle');
         }
       },
     });
     if (!res.ok) {
-      setIsPlayingAudio(false);
+      setSpeechState('idle');
       setAudioNotice(res.reason ?? '当前浏览器不支持语音播放，请结合文本或音标提示作答。');
     }
   };
@@ -237,24 +256,50 @@ export const ContextContent: React.FC<ContextContentProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {!isPlayingAudio ? (
+              {speechState === 'idle' ? (
                 <button
                   type="button"
+                  data-testid="context-reading-play-btn"
                   onClick={() => handlePlayReading(1)}
-                  className="px-3 py-1.5 text-xs font-medium text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="px-3 py-1.5 text-xs font-medium text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <Volume2 className="w-3.5 h-3.5" />
+                  <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>{readingSpeakLabel}</span>
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={stopAudio}
-                  className="px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                >
-                  <Square className="w-3.5 h-3.5" />
-                  <span>停止朗读</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    data-testid="context-reading-pause-btn"
+                    onClick={handleTogglePauseReading}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg border inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                      speechState === 'paused'
+                        ? 'text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100'
+                        : 'text-amber-700 bg-amber-50 border-amber-200 hover:bg-amber-100'
+                    }`}
+                  >
+                    {speechState === 'paused' ? (
+                      <>
+                        <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>继续</span>
+                      </>
+                    ) : (
+                      <>
+                        <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>暂停</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="context-reading-stop-btn"
+                    onClick={stopAudio}
+                    className="px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Square className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>停止朗读</span>
+                  </button>
+                </>
               )}
               {(hasReadingTranslation || alwaysShowTranslationButton) && (
                 <button

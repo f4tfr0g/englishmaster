@@ -1,10 +1,13 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpDown,
   CheckCircle2,
   Download,
   Flag,
+  Headphones,
+  Layers,
+  Printer,
   Search,
   Sparkles,
   Star,
@@ -33,7 +36,28 @@ import {
 } from '../utils/vocabChoiceEngine';
 import { speakEnglishText, stopEnglishSpeech } from '../utils/audioSpeech';
 import { VocabMemoryCurveD3 } from './VocabMemoryCurveD3';
+import { VocabPrintCardsModal } from './VocabPrintCardsModal';
+import { VocabSwipeFlashcardDeck } from './VocabSwipeFlashcardDeck';
+import { VocabAudioDictationPanel } from './VocabAudioDictationPanel';
+import { VocabMorphologyCard } from './VocabMorphologyCard';
+import { VocabMorphologyQuizPanel } from './VocabMorphologyQuizPanel';
+import { VocabMorphologyMatchGame } from './VocabMorphologyMatchGame';
+import {
+  computeSwipeDragPreview,
+  isEditableKeyboardTarget,
+  resolveBrowseKeyboardAction,
+  resolveSwipeAxisLock,
+  stepListWordIndex,
+  SWIPE_DECISION_THRESHOLD_PX,
+  type SwipeAxisLock,
+  type SwipeDecisionOutcome,
+} from '../utils/vocabSwipeGestures';
 import type { VocabReviewJumpOptions } from './DueVocabReminderWidget';
+import {
+  playAnswerFeedbackSound,
+  updateComboStreak,
+} from '../utils/interactiveFeedback';
+import { ComboFeedbackBanner } from './ComboFeedbackBanner';
 
 export interface VocabLaunchPreset extends VocabReviewJumpOptions {
   nonce: number;
@@ -46,13 +70,24 @@ interface VocabularyViewProps {
   vocabProgress: Record<string, VocabProgressRecord>;
   showPhoneticUs: boolean;
   ttsRate: number;
+  soundEffectsEnabled?: boolean;
+  comboAnimationsEnabled?: boolean;
   launchPreset?: VocabLaunchPreset | null;
   onRecordVocabReview: (wordId: string, isCorrect: boolean) => void;
   onToggleFavorite: (wordId: string) => void;
   onToggleHardWord: (wordId: string) => void;
 }
 
-type PracticeMode = 'browse' | 'en_to_zh' | 'zh_to_en' | 'listen_pick' | 'spelling';
+type PracticeMode =
+  | 'browse'
+  | 'flashcard'
+  | 'en_to_zh'
+  | 'zh_to_en'
+  | 'listen_pick'
+  | 'spelling'
+  | 'dictation'
+  | 'morphology_quiz'
+  | 'morphology_game';
 
 const PAGE_SIZE = 50;
 
@@ -63,6 +98,8 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
   vocabProgress,
   showPhoneticUs,
   ttsRate,
+  soundEffectsEnabled = true,
+  comboAnimationsEnabled = true,
   launchPreset,
   onRecordVocabReview,
   onToggleFavorite,
@@ -82,9 +119,12 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
     launchPreset?.wordId ?? vocabulary[0]?.id ?? '',
   );
   const [page, setPage] = useState(0);
+  const [printModalOpen, setPrintModalOpen] = useState(false);
 
   useEffect(() => {
     if (!launchPreset) return;
+    const nextStatus = launchPreset.statusFilter ?? statusFilter;
+    const nextSort = launchPreset.sortMode ?? sortMode;
     if (launchPreset.statusFilter) setStatusFilter(launchPreset.statusFilter);
     if (launchPreset.sortMode) setSortMode(launchPreset.sortMode);
     if (launchPreset.mode) setMode(launchPreset.mode);
@@ -92,11 +132,36 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
     setBookFilter('all');
     setUnitFilter('all');
     setSearchQuery('');
-    setPage(0);
+    if (launchPreset.wordId) {
+      const ordered = filterAndSortVocabulary({
+        vocabulary,
+        vocabProgress,
+        bookFilter: 'all',
+        unitFilter: 'all',
+        statusFilter: nextStatus,
+        searchQuery: '',
+        sortMode: nextSort,
+      });
+      const wordIdx = ordered.findIndex((item) => item.word.id === launchPreset.wordId);
+      setPage(wordIdx >= 0 ? Math.floor(wordIdx / PAGE_SIZE) : 0);
+    } else {
+      setPage(0);
+    }
     setPracticeIndex(0);
     setPracticeFeedback({ answered: false, isCorrect: false });
     setSpellingInput('');
   }, [launchPreset?.nonce]);
+
+  useEffect(() => {
+    if (!launchPreset?.wordId || mode !== 'browse') return;
+    const id = requestAnimationFrame(() => {
+      const row = document.querySelector(`[data-testid="vocab-row-${launchPreset.wordId}"]`);
+      if (row && typeof row.scrollIntoView === 'function') {
+        row.scrollIntoView({ block: 'nearest' });
+      }
+    });
+    return () => cancelAnimationFrame(id);
+  }, [launchPreset?.nonce, launchPreset?.wordId, mode, page]);
 
   // Practice state
   const [practiceIndex, setPracticeIndex] = useState(0);
@@ -108,6 +173,10 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
     isCorrect: boolean;
     chosen?: string;
   }>({ answered: false, isCorrect: false });
+  const [practiceCombo, setPracticeCombo] = useState<{ streak: number; bestStreak: number }>({
+    streak: 0,
+    bestStreak: 0,
+  });
   const ttsRateRef = useRef(ttsRate);
   ttsRateRef.current = ttsRate;
 
@@ -157,11 +226,36 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
     filteredWords[0] ??
     null;
 
+  // Browse-mode swipe & keyboard feedback state
+  const [browseActionFeedback, setBrowseActionFeedback] = useState<{
+    word: string;
+    outcome: SwipeDecisionOutcome;
+  } | null>(null);
+  const [browseDragX, setBrowseDragX] = useState(0);
+  const [isBrowseDragging, setIsBrowseDragging] = useState(false);
+  const browseDragOriginRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    axisLock: SwipeAxisLock;
+  } | null>(null);
+
   const practicePool = filteredWords.length >= 4 ? filteredWords : vocabulary;
+  const flashcardPool = filteredWords.length > 0 ? filteredWords : vocabulary;
   const currentPracticeWord = practicePool[practiceIndex % Math.max(1, practicePool.length)];
 
   const choiceOptions = useMemo(() => {
-    if (!currentPracticeWord || mode === 'browse' || mode === 'spelling') return [];
+    if (
+      !currentPracticeWord ||
+      mode === 'browse' ||
+      mode === 'flashcard' ||
+      mode === 'dictation' ||
+      mode === 'morphology_quiz' ||
+      mode === 'morphology_game' ||
+      mode === 'spelling'
+    ) {
+      return [];
+    }
     return buildVocabChoiceOptions({
       targetWord: currentPracticeWord,
       vocabulary,
@@ -171,6 +265,77 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
       seed: practiceIndex,
     });
   }, [currentPracticeWord, vocabulary, mode, recentPracticeWordIds, practiceIndex]);
+
+  const handleBrowseStepWord = useCallback(
+    (delta: -1 | 1) => {
+      if (filteredWords.length === 0) return;
+      const currentIdx = activeWord ? filteredWords.findIndex((w) => w.id === activeWord.id) : 0;
+      const nextIdx = stepListWordIndex(currentIdx, filteredWords.length, delta);
+      if (nextIdx >= 0 && filteredWords[nextIdx]) {
+        const nextWord = filteredWords[nextIdx];
+        setSelectedWordId(nextWord.id);
+        setPage(Math.floor(nextIdx / PAGE_SIZE));
+      }
+    },
+    [filteredWords, activeWord],
+  );
+
+  const handleBrowseQuickGrade = useCallback(
+    (outcome: SwipeDecisionOutcome) => {
+      if (!activeWord) return;
+      const isMastered = outcome === 'mastered';
+      const nextCombo = updateComboStreak(practiceCombo.streak, practiceCombo.bestStreak, isMastered);
+      setPracticeCombo({ streak: nextCombo.streak, bestStreak: nextCombo.bestStreak });
+      playAnswerFeedbackSound(isMastered, nextCombo.streak, soundEffectsEnabled);
+
+      onRecordVocabReview(activeWord.id, isMastered);
+      setBrowseActionFeedback({ word: activeWord.word, outcome });
+      if (filteredWords.length > 1) {
+        const currentIdx = filteredWords.findIndex((w) => w.id === activeWord.id);
+        const nextIdx = stepListWordIndex(currentIdx, filteredWords.length, 1);
+        if (nextIdx >= 0 && nextIdx !== currentIdx && filteredWords[nextIdx]) {
+          setSelectedWordId(filteredWords[nextIdx].id);
+          setPage(Math.floor(nextIdx / PAGE_SIZE));
+        }
+      }
+    },
+    [
+      activeWord,
+      filteredWords,
+      onRecordVocabReview,
+      practiceCombo.streak,
+      practiceCombo.bestStreak,
+      soundEffectsEnabled,
+    ],
+  );
+
+  // Keyboard shortcuts in Browse mode (ArrowRight=已掌握, ArrowLeft=需复习, Up/Down=切词, R=朗读)
+  useEffect(() => {
+    if (mode !== 'browse') return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const action = resolveBrowseKeyboardAction(event, {
+        hasActiveWord: Boolean(activeWord),
+        isEditableTarget: isEditableKeyboardTarget(event.target as HTMLElement | null),
+      });
+      if (!action) return;
+
+      event.preventDefault();
+      if (action === 'mark_mastered') {
+        handleBrowseQuickGrade('mastered');
+      } else if (action === 'mark_review') {
+        handleBrowseQuickGrade('review');
+      } else if (action === 'prev_word') {
+        handleBrowseStepWord(-1);
+      } else if (action === 'next_word') {
+        handleBrowseStepWord(1);
+      } else if (action === 'speak_word' && activeWord) {
+        speakEnglishText(activeWord.word, ttsRateRef.current);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mode, activeWord, handleBrowseQuickGrade, handleBrowseStepWord]);
 
   // Auto-play English word pronunciation in 看英选汉 / 听音选词 when enabled
   useEffect(() => {
@@ -192,9 +357,82 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
     };
   }, []);
 
+  const browseDragPreview = useMemo(
+    () => computeSwipeDragPreview(browseDragX, SWIPE_DECISION_THRESHOLD_PX),
+    [browseDragX],
+  );
+
+  const handleBrowsePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!activeWord) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('button, a, input, select, textarea')) {
+      return;
+    }
+    browseDragOriginRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      axisLock: 'undecided',
+    };
+  };
+
+  const handleBrowsePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const origin = browseDragOriginRef.current;
+    if (!origin || origin.pointerId !== e.pointerId) return;
+    const dx = e.clientX - origin.startX;
+    const dy = e.clientY - origin.startY;
+    if (origin.axisLock === 'undecided') {
+      const lock = resolveSwipeAxisLock(dx, dy);
+      if (lock === 'undecided') return;
+      origin.axisLock = lock;
+      if (lock === 'horizontal') {
+        setIsBrowseDragging(true);
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Safe ignore
+        }
+      } else {
+        browseDragOriginRef.current = null;
+        return;
+      }
+    }
+    if (origin.axisLock === 'horizontal') {
+      setBrowseDragX(dx);
+    }
+  };
+
+  const finishBrowsePointerDrag = (e: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    const origin = browseDragOriginRef.current;
+    if (!origin || origin.pointerId !== e.pointerId) return;
+    browseDragOriginRef.current = null;
+
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+    }
+
+    if (!cancelled && origin.axisLock === 'horizontal') {
+      const dx = e.clientX - origin.startX;
+      const preview = computeSwipeDragPreview(dx, SWIPE_DECISION_THRESHOLD_PX);
+      if (preview.intent) {
+        handleBrowseQuickGrade(preview.intent);
+      }
+    }
+    setIsBrowseDragging(false);
+    setBrowseDragX(0);
+  };
+
   const handleSubmitChoice = (chosenId: string) => {
     if (!currentPracticeWord || practiceFeedback.answered) return;
     const isCorrect = chosenId === currentPracticeWord.id;
+    const nextCombo = updateComboStreak(practiceCombo.streak, practiceCombo.bestStreak, isCorrect);
+    setPracticeCombo({ streak: nextCombo.streak, bestStreak: nextCombo.bestStreak });
+    playAnswerFeedbackSound(isCorrect, nextCombo.streak, soundEffectsEnabled);
     setPracticeFeedback({ answered: true, isCorrect, chosen: chosenId });
     onRecordVocabReview(currentPracticeWord.id, isCorrect);
   };
@@ -204,6 +442,9 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
     if (!currentPracticeWord || practiceFeedback.answered) return;
     const isCorrect =
       spellingInput.trim().toLowerCase() === currentPracticeWord.word.toLowerCase();
+    const nextCombo = updateComboStreak(practiceCombo.streak, practiceCombo.bestStreak, isCorrect);
+    setPracticeCombo({ streak: nextCombo.streak, bestStreak: nextCombo.bestStreak });
+    playAnswerFeedbackSound(isCorrect, nextCombo.streak, soundEffectsEnabled);
     setPracticeFeedback({ answered: true, isCorrect, chosen: spellingInput });
     onRecordVocabReview(currentPracticeWord.id, isCorrect);
   };
@@ -263,15 +504,20 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
         <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="单词学习模式">
           {[
             { id: 'browse', label: '词卡浏览' },
+            { id: 'flashcard', label: '正反词卡' },
             { id: 'en_to_zh', label: '看英选汉' },
             { id: 'zh_to_en', label: '看汉选英' },
             { id: 'listen_pick', label: '听音选词' },
             { id: 'spelling', label: '单词拼写' },
+            { id: 'dictation', label: '听写自测' },
+            { id: 'morphology_quiz', label: '词根测验' },
+            { id: 'morphology_game', label: '构词闯关' },
           ].map((tab) => (
             <button
               key={tab.id}
               type="button"
               role="tab"
+              data-testid={`vocab-mode-tab-${tab.id}`}
               aria-selected={mode === tab.id}
               onClick={() => {
                 setMode(tab.id as PracticeMode);
@@ -360,6 +606,16 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
             <option value="favorites">已收藏单词</option>
             <option value="hard">难词标记</option>
           </select>
+
+          <button
+            type="button"
+            data-testid="vocab-open-print-cards-btn"
+            onClick={() => setPrintModalOpen(true)}
+            className="px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>生词打印 / 随身小卡片</span>
+          </button>
 
           <button
             type="button"
@@ -548,7 +804,42 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
             </div>
           </div>
 
-          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6">
+          <div
+            data-testid="vocab-detail-swipe-card"
+            data-active-word-id={activeWord?.id ?? ''}
+            data-active-word={activeWord?.word ?? ''}
+            onPointerDown={handleBrowsePointerDown}
+            onPointerMove={handleBrowsePointerMove}
+            onPointerUp={(e) => finishBrowsePointerDrag(e, false)}
+            onPointerCancel={(e) => finishBrowsePointerDrag(e, true)}
+            style={{
+              touchAction: 'pan-y',
+              transform: browseDragX
+                ? `translate3d(${browseDragPreview.offsetX}px, 0, 0) rotate(${browseDragPreview.rotationDeg * 0.6}deg)`
+                : undefined,
+              transition: isBrowseDragging
+                ? 'none'
+                : 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms ease',
+            }}
+            className={`lg:col-span-7 relative bg-white border rounded-xl p-6 ${
+              browseDragPreview.nearIntent === 'mastered'
+                ? 'border-emerald-500'
+                : browseDragPreview.nearIntent === 'review'
+                  ? 'border-amber-500'
+                  : 'border-slate-200'
+            }`}
+          >
+            {browseDragPreview.nearIntent === 'mastered' && (
+              <div className="absolute top-3 left-3 z-20 px-2.5 py-1 rounded-md border-2 border-emerald-500 bg-emerald-50 text-emerald-700 text-xs font-bold pointer-events-none">
+                右滑：已掌握 (+1级)
+              </div>
+            )}
+            {browseDragPreview.nearIntent === 'review' && (
+              <div className="absolute top-3 right-3 z-20 px-2.5 py-1 rounded-md border-2 border-amber-500 bg-amber-50 text-amber-700 text-xs font-bold pointer-events-none">
+                左滑：标为需复习
+              </div>
+            )}
+
             {activeWord ? (
               <div className="space-y-5">
                 <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
@@ -573,7 +864,25 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      data-testid="vocab-open-flashcard-btn"
+                      onClick={() => setMode('flashcard')}
+                      className="px-3 py-2 text-xs font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg flex items-center gap-1.5"
+                    >
+                      <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>正反词卡</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="vocab-open-dictation-btn"
+                      onClick={() => setMode('dictation')}
+                      className="px-3 py-2 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg flex items-center gap-1.5"
+                    >
+                      <Headphones className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>盲听听写</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => speakEnglishText(activeWord.word, ttsRate)}
@@ -673,21 +982,67 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
                   )}
                 </div>
 
+                <VocabMorphologyCard
+                  word={activeWord}
+                  variant="detail"
+                  ttsRate={ttsRate}
+                  animationsEnabled={comboAnimationsEnabled}
+                  onPracticeMorphology={() => {
+                    setMode('morphology_quiz');
+                    setPracticeFeedback({ answered: false, isCorrect: false });
+                  }}
+                  onPlayMiniGame={() => {
+                    setMode('morphology_game');
+                    setPracticeFeedback({ answered: false, isCorrect: false });
+                  }}
+                />
+
+                {browseActionFeedback && (
+                  <div
+                    data-testid="vocab-browse-feedback"
+                    aria-live="polite"
+                    className={`text-xs px-3 py-2 rounded-lg border flex items-center justify-between ${
+                      browseActionFeedback.outcome === 'mastered'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-amber-50 border-amber-200 text-amber-800'
+                    }`}
+                  >
+                    <span>
+                      {browseActionFeedback.outcome === 'mastered'
+                        ? `已将「${browseActionFeedback.word}」标为已掌握 (+1级) 并切换下一词`
+                        : `已将「${browseActionFeedback.word}」标为需复习并切换下一词`}
+                    </span>
+                    <ComboFeedbackBanner
+                      streak={practiceCombo.streak}
+                      bestStreak={practiceCombo.bestStreak}
+                      enabled={comboAnimationsEnabled}
+                      compact
+                    />
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs text-slate-500">
-                  <span>
-                    注：语音预览调用浏览器 Web Speech API 合成，非教材原版录音。间隔复习周期：1 / 3 / 7 / 15 / 30 天。
-                  </span>
+                  <div className="space-y-1">
+                    <div>
+                      注：语音预览调用浏览器 Web Speech API 合成，间隔复习周期：1 / 3 / 7 / 15 / 30 天。
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      手势与快捷键：左右滑动卡片 或 ← 需复习 · → 已掌握 · ↑↓ 切词 · R 朗读
+                    </div>
+                  </div>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => onRecordVocabReview(activeWord.id, false)}
+                      data-testid="vocab-browse-review-btn"
+                      onClick={() => handleBrowseQuickGrade('review')}
                       className="px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 rounded-lg"
                     >
                       标为未记牢
                     </button>
                     <button
                       type="button"
-                      onClick={() => onRecordVocabReview(activeWord.id, true)}
+                      data-testid="vocab-browse-mastered-btn"
+                      onClick={() => handleBrowseQuickGrade('mastered')}
                       className="px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg"
                     >
                       已掌握 (+1级)
@@ -700,15 +1055,72 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
             )}
           </div>
         </div>
+      ) : mode === 'flashcard' ? (
+        <VocabSwipeFlashcardDeck
+          words={flashcardPool}
+          vocabProgress={vocabProgress}
+          showPhoneticUs={showPhoneticUs}
+          ttsRate={ttsRate}
+          autoPlayAudio={autoPlayAudio}
+          soundEffectsEnabled={soundEffectsEnabled}
+          comboAnimationsEnabled={comboAnimationsEnabled}
+          onToggleAutoPlayAudio={() => {
+            const next = !autoPlayAudio;
+            setAutoPlayAudio(next);
+            if (!next) stopEnglishSpeech();
+          }}
+          onRecordVocabReview={onRecordVocabReview}
+          onToggleFavorite={onToggleFavorite}
+          onToggleHardWord={onToggleHardWord}
+          onSwitchToBrowseWord={(wordId) => {
+            setSelectedWordId(wordId);
+            setMode('browse');
+          }}
+          onSwitchToDictation={() => setMode('dictation')}
+        />
+      ) : mode === 'dictation' ? (
+        <VocabAudioDictationPanel
+          words={flashcardPool}
+          defaultRate={ttsRate}
+          soundEffectsEnabled={soundEffectsEnabled}
+          comboAnimationsEnabled={comboAnimationsEnabled}
+          onRecordVocabReview={onRecordVocabReview}
+        />
+      ) : mode === 'morphology_quiz' ? (
+        <VocabMorphologyQuizPanel
+          words={flashcardPool}
+          ttsRate={ttsRate}
+          soundEffectsEnabled={soundEffectsEnabled}
+          comboAnimationsEnabled={comboAnimationsEnabled}
+          onRecordVocabReview={onRecordVocabReview}
+          onBackToBrowse={() => setMode('browse')}
+        />
+      ) : mode === 'morphology_game' ? (
+        <VocabMorphologyMatchGame
+          words={flashcardPool}
+          ttsRate={ttsRate}
+          soundEffectsEnabled={soundEffectsEnabled}
+          comboAnimationsEnabled={comboAnimationsEnabled}
+          onRecordVocabReview={onRecordVocabReview}
+          onBackToBrowse={() => setMode('browse')}
+        />
       ) : (
         /* Practice Modes */
         <div className="bg-white border border-slate-200 rounded-xl p-6 max-w-2xl mx-auto space-y-6">
           {currentPracticeWord ? (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                <span>
-                  训练词序 {(practiceIndex % practicePool.length) + 1} / {practicePool.length}
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>
+                    训练词序 {(practiceIndex % practicePool.length) + 1} / {practicePool.length}
+                  </span>
+                  <ComboFeedbackBanner
+                    streak={practiceCombo.streak}
+                    bestStreak={practiceCombo.bestStreak}
+                    enabled={comboAnimationsEnabled}
+                    compact
+                  />
+                </div>
                 <div className="flex items-center gap-3">
                   {(mode === 'en_to_zh' || mode === 'listen_pick') && (
                     <button
@@ -890,6 +1302,20 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
 
       {/* 7-Day D3 Memory Curve Trend Chart (bottom placement) */}
       <VocabMemoryCurveD3 vocabProgress={vocabProgress} />
+
+      <VocabPrintCardsModal
+        open={printModalOpen}
+        onClose={() => setPrintModalOpen(false)}
+        vocabulary={vocabulary}
+        filteredWords={filteredWords}
+        vocabProgress={vocabProgress}
+        showPhoneticUs={showPhoneticUs}
+        initialScope={
+          searchQuery.trim() || bookFilter !== 'all' || unitFilter !== 'all' || statusFilter !== 'all'
+            ? 'current_filter'
+            : 'unfamiliar'
+        }
+      />
     </div>
   );
 };

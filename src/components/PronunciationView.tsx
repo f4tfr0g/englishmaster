@@ -10,11 +10,17 @@ import type {
 } from '../types/learning';
 import { PhoneticsSvgLab } from './PhoneticsSvgLab';
 import { AudioRecorderCanvas } from './AudioRecorderCanvas';
+import { AiSpeechAssessmentPanel } from './AiSpeechAssessmentPanel';
 import { speakEnglishText } from '../utils/audioSpeech';
 import {
   evaluatePronunciationTranscript,
   type SpeechScoreResult,
 } from '../utils/speechAnalysis';
+import {
+  CURATED_PARAGRAPH_PRACTICES,
+  CURATED_SENTENCE_PRACTICES,
+  extractSpeakingParagraphMaterials,
+} from '../utils/speakingAiAssessment';
 
 interface PronunciationViewProps {
   alphabets: AlphabetItem[];
@@ -79,25 +85,6 @@ const SYLLABLE_DRILLS = [
   },
 ];
 
-const RECORD_SENTENCES = [
-  {
-    en: 'Nice to meet you! My name is Li Ming.',
-    zh: '很高兴认识你！我叫李明。',
-  },
-  {
-    en: 'I think English is useful and interesting.',
-    zh: '我认为英语既有用又有趣。（练习 /θ/ 与 /ɪ/）',
-  },
-  {
-    en: 'The library is across from the dining hall.',
-    zh: '图书馆在餐厅的对面。（练习连读与意群停顿）',
-  },
-  {
-    en: 'Do you like tea or coffee?',
-    zh: '你喜欢茶还是咖啡？（练习选择疑问句前升后降语调）',
-  },
-];
-
 interface BrowserSpeechRec {
   lang: string;
   interimResults: boolean;
@@ -128,6 +115,15 @@ export const PronunciationView: React.FC<PronunciationViewProps> = ({
   const [selectedPhonemeId, setSelectedPhonemeId] = useState<string>(phonemes[0]?.id ?? '');
   const [selectedLetter, setSelectedLetter] = useState<string>('A');
   const [stressGuess, setStressGuess] = useState<Record<string, number>>({});
+  const [selectedSyllableIdx, setSelectedSyllableIdx] = useState(0);
+  const [selectedFlowExample, setSelectedFlowExample] = useState<{
+    sentence: string;
+    translationZh: string;
+  }>(() => ({
+    sentence: speechFlow[0]?.examples[0]?.sentence ?? 'Do you like English music?',
+    translationZh: speechFlow[0]?.examples[0]?.translationZh ?? '你喜欢英文音乐吗？',
+  }));
+  const [recordScope, setRecordScope] = useState<'sentence' | 'paragraph'>('sentence');
   const [recordIdx, setRecordIdx] = useState(0);
 
   // Web Speech API Real-Time Pronunciation Assessment
@@ -154,6 +150,19 @@ export const PronunciationView: React.FC<PronunciationViewProps> = ({
     [units],
   );
 
+  const paragraphMaterials = useMemo(
+    () => [
+      ...CURATED_PARAGRAPH_PRACTICES,
+      ...extractSpeakingParagraphMaterials(units, []),
+    ],
+    [units],
+  );
+
+  const activeRecordMaterials =
+    recordScope === 'sentence' ? CURATED_SENTENCE_PRACTICES : paragraphMaterials;
+  const activeRecordMaterial =
+    activeRecordMaterials[recordIdx % activeRecordMaterials.length] ?? CURATED_SENTENCE_PRACTICES[0];
+
   useEffect(() => {
     setTargetWordIdx(0);
     setRecognizedText('');
@@ -174,12 +183,11 @@ export const PronunciationView: React.FC<PronunciationViewProps> = ({
   }, []);
 
   const currentSpeechTarget = useMemo(() => {
-    if (tab === 'record') {
-      const sent = RECORD_SENTENCES[recordIdx];
+    if (tab === 'record' && activeRecordMaterial) {
       return {
-        text: sent.en,
-        label: `跟读例句 ${recordIdx + 1}`,
-        type: 'sentence' as const,
+        text: activeRecordMaterial.textEn,
+        label: activeRecordMaterial.title,
+        type: activeRecordMaterial.scope,
         phoneme: undefined as PhonemeItem | undefined,
       };
     }
@@ -190,7 +198,7 @@ export const PronunciationView: React.FC<PronunciationViewProps> = ({
       type: 'phoneme' as const,
       phoneme: activePhoneme,
     };
-  }, [tab, recordIdx, activePhoneme, targetWordIdx]);
+  }, [tab, activeRecordMaterial, activePhoneme, targetWordIdx]);
 
   const runPronEvaluation = (spoken: string, persistRecord: boolean) => {
     const res = evaluatePronunciationTranscript(
@@ -315,12 +323,13 @@ export const PronunciationView: React.FC<PronunciationViewProps> = ({
             { id: 'syllables', label: '音节与重音' },
             { id: 'flow', label: '语流与语调' },
             { id: 'textbook', label: '教材语音关联' },
-            { id: 'record', label: '跟读与录音波形' },
+            { id: 'record', label: '波形音调与 AI 纠错' },
           ].map((t) => (
             <button
               key={t.id}
               type="button"
               role="tab"
+              data-testid={`pron-tab-${t.id}`}
               aria-selected={tab === t.id}
               onClick={() => setTab(t.id as PronTab)}
               className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
@@ -691,127 +700,192 @@ export const PronunciationView: React.FC<PronunciationViewProps> = ({
 
       {/* Tab 4: Syllables & Word Stress */}
       {tab === 'syllables' && (
-        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-          <div>
-            <h3 className="font-display text-lg font-semibold text-slate-900">
-              音节拆分与重音位置交互训练
-            </h3>
-            <p className="text-xs text-slate-500 mt-1">
-              点击下方单词中你认为读得最重、音高最高的重读音节（对应音标中的重音符号 ˈ 之后）
-            </p>
-          </div>
+        <div className="space-y-6">
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+            <div>
+              <h3 className="font-display text-lg font-semibold text-slate-900">
+                音节拆分与重音位置交互训练
+              </h3>
+              <p className="text-xs text-slate-500 mt-1">
+                点击下方单词中你认为读得最重、音高最高的重读音节（对应音标中的重音符号 ˈ 之后），也可点击“音调对比”用实时波形检测重音位置
+              </p>
+            </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {SYLLABLE_DRILLS.map((drill) => {
-              const guessed = stressGuess[drill.word];
-              const isCorrect = guessed === drill.stressIndex;
-              return (
-                <div key={drill.word} className="border border-slate-200 rounded-xl p-4 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <span className="font-semibold text-lg text-slate-900">{drill.word}</span>
-                      <span className="text-xs font-mono text-slate-500 ml-2">{drill.ipa}</span>
-                      <span className="text-xs text-slate-600 ml-2">{drill.meaningZh}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => speakEnglishText(drill.word, ttsRate)}
-                      aria-label={`朗读 ${drill.word}`}
-                      className="p-2 text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg"
-                    >
-                      <Volume2 className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    {drill.syllables.map((syl, idx) => {
-                      const picked = guessed === idx;
-                      let cls = 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100';
-                      if (guessed !== undefined) {
-                        if (idx === drill.stressIndex) cls = 'border-emerald-500 bg-emerald-50 text-emerald-900 font-bold';
-                        else if (picked) cls = 'border-red-400 bg-red-50 text-red-900';
-                      }
-                      return (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {SYLLABLE_DRILLS.map((drill, drillIdx) => {
+                const guessed = stressGuess[drill.word];
+                const isCorrect = guessed === drill.stressIndex;
+                const isActiveWaveform = selectedSyllableIdx === drillIdx;
+                return (
+                  <div
+                    key={drill.word}
+                    className={`border rounded-xl p-4 space-y-3 transition-colors ${
+                      isActiveWaveform ? 'border-blue-400 bg-blue-50/20' : 'border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-lg text-slate-900">{drill.word}</span>
+                        <span className="text-xs font-mono text-slate-500 ml-2">{drill.ipa}</span>
+                        <span className="text-xs text-slate-600 ml-2">{drill.meaningZh}</span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
-                          key={idx}
                           type="button"
-                          onClick={() => setStressGuess((prev) => ({ ...prev, [drill.word]: idx }))}
-                          className={`flex-1 py-2.5 px-3 border rounded-lg text-sm font-mono transition-colors ${cls}`}
+                          onClick={() => setSelectedSyllableIdx(drillIdx)}
+                          className={`px-2.5 py-1 text-xs font-medium rounded-lg ${
+                            isActiveWaveform
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          }`}
                         >
-                          {syl}
+                          音调对比
                         </button>
-                      );
-                    })}
-                  </div>
-
-                  {guessed !== undefined && (
-                    <div className={`text-xs ${isCorrect ? 'text-emerald-700' : 'text-amber-700'}`}>
-                      {isCorrect
-                        ? `判断正确！重音在第 ${drill.stressIndex + 1} 音节 (${drill.syllables[drill.stressIndex]})。`
-                        : `提示：重音在第 ${drill.stressIndex + 1} 音节 (${drill.syllables[drill.stressIndex]})，再听一次读音体会强弱节奏。`}
+                        <button
+                          type="button"
+                          onClick={() => speakEnglishText(drill.word, ttsRate)}
+                          aria-label={`朗读 ${drill.word}`}
+                          className="p-2 text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg"
+                        >
+                          <Volume2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
-                  )}
-                </div>
-              );
-            })}
+
+                    <div className="flex items-center gap-2">
+                      {drill.syllables.map((syl, idx) => {
+                        const picked = guessed === idx;
+                        let cls = 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100';
+                        if (guessed !== undefined) {
+                          if (idx === drill.stressIndex) cls = 'border-emerald-500 bg-emerald-50 text-emerald-900 font-bold';
+                          else if (picked) cls = 'border-red-400 bg-red-50 text-red-900';
+                        }
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => setStressGuess((prev) => ({ ...prev, [drill.word]: idx }))}
+                            className={`flex-1 py-2.5 px-3 border rounded-lg text-sm font-mono transition-colors ${cls}`}
+                          >
+                            {syl}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {guessed !== undefined && (
+                      <div className={`text-xs ${isCorrect ? 'text-emerald-700' : 'text-amber-700'}`}>
+                        {isCorrect
+                          ? `判断正确！重音在第 ${drill.stressIndex + 1} 音节 (${drill.syllables[drill.stressIndex]})。`
+                          : `提示：重音在第 ${drill.stressIndex + 1} 音节 (${drill.syllables[drill.stressIndex]})，再听一次读音体会强弱节奏。`}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
+
+          {SYLLABLE_DRILLS[selectedSyllableIdx] && (
+            <AudioRecorderCanvas
+              sentenceEn={SYLLABLE_DRILLS[selectedSyllableIdx].word}
+              sentenceZh={`${SYLLABLE_DRILLS[selectedSyllableIdx].ipa} · ${SYLLABLE_DRILLS[selectedSyllableIdx].meaningZh}（重读音节：${SYLLABLE_DRILLS[selectedSyllableIdx].syllables[SYLLABLE_DRILLS[selectedSyllableIdx].stressIndex]}）`}
+              ttsRate={ttsRate}
+            />
+          )}
         </div>
       )}
 
       {/* Tab 5: Speech Flow & Intonation SVG */}
       {tab === 'flow' && (
-        <div className="space-y-4">
-          {speechFlow.map((topic) => (
-            <div key={topic.id} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="font-display text-lg font-semibold text-slate-900">{topic.title}</h3>
-                  <div className="text-xs text-slate-500">{topic.titleEn}</div>
-                </div>
-                <span className="text-xs text-slate-500">关联：{topic.source}</span>
-              </div>
-              <p className="text-sm text-slate-700 leading-relaxed">{topic.explanationZh}</p>
-              <ul className="list-disc pl-5 text-xs text-slate-600 space-y-1">
-                {topic.rules.map((r, idx) => (
-                  <li key={idx}>{r}</li>
-                ))}
-              </ul>
+        <div className="space-y-6">
+          <AudioRecorderCanvas
+            sentenceEn={selectedFlowExample.sentence}
+            sentenceZh={selectedFlowExample.translationZh}
+            ttsRate={ttsRate}
+          />
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {topic.examples.map((ex, idx) => (
-                  <div key={idx} className="border border-slate-200 rounded-lg p-3.5 bg-slate-50 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-sm text-slate-900">{ex.markedText}</span>
-                      <button
-                        type="button"
-                        onClick={() => speakEnglishText(ex.sentence, ttsRate)}
-                        aria-label={`朗读例句 ${ex.sentence}`}
-                        className="p-1.5 text-blue-600 hover:bg-blue-100 rounded"
-                      >
-                        <Volume2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                    <div className="text-xs text-slate-600">{ex.translationZh}</div>
-
-                    {/* Intonation Pitch SVG Curve */}
-                    {ex.intonationPattern && (
-                      <svg viewBox="0 0 260 44" className="w-full h-11 bg-white border border-slate-200 rounded">
-                        {ex.intonationPattern === 'falling' && (
-                          <path d="M 16 14 Q 140 16, 236 34" fill="none" stroke="#2563EB" strokeWidth="2.5" />
-                        )}
-                        {ex.intonationPattern === 'rising' && (
-                          <path d="M 16 32 Q 140 30, 236 10" fill="none" stroke="#059669" strokeWidth="2.5" />
-                        )}
-                        {ex.intonationPattern === 'fall-rise' && (
-                          <path d="M 16 28 Q 75 10, 128 10 M 145 14 Q 195 20, 240 36" fill="none" stroke="#D97706" strokeWidth="2.5" />
-                        )}
-                      </svg>
-                    )}
+          <div className="space-y-4">
+            {speechFlow.map((topic) => (
+              <div key={topic.id} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-lg font-semibold text-slate-900">{topic.title}</h3>
+                    <div className="text-xs text-slate-500">{topic.titleEn}</div>
                   </div>
-                ))}
+                  <span className="text-xs text-slate-500">关联：{topic.source}</span>
+                </div>
+                <p className="text-sm text-slate-700 leading-relaxed">{topic.explanationZh}</p>
+                <ul className="list-disc pl-5 text-xs text-slate-600 space-y-1">
+                  {topic.rules.map((r, idx) => (
+                    <li key={idx}>{r}</li>
+                  ))}
+                </ul>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {topic.examples.map((ex, idx) => {
+                    const isActiveFlow = selectedFlowExample.sentence === ex.sentence;
+                    return (
+                      <div
+                        key={idx}
+                        className={`border rounded-lg p-3.5 space-y-2 transition-colors ${
+                          isActiveFlow
+                            ? 'border-blue-500 bg-blue-50/40'
+                            : 'border-slate-200 bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-sm text-slate-900">{ex.markedText}</span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSelectedFlowExample({
+                                  sentence: ex.sentence,
+                                  translationZh: ex.translationZh,
+                                })
+                              }
+                              className={`px-2 py-1 text-xs font-medium rounded ${
+                                isActiveFlow
+                                  ? 'bg-blue-600 text-white'
+                                  : 'bg-white border border-slate-200 text-blue-700 hover:bg-blue-50'
+                              }`}
+                            >
+                              {isActiveFlow ? '当前曲线' : '波形跟读'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => speakEnglishText(ex.sentence, ttsRate)}
+                              aria-label={`朗读例句 ${ex.sentence}`}
+                              className="p-1.5 text-blue-600 hover:bg-blue-100 rounded"
+                            >
+                              <Volume2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="text-xs text-slate-600">{ex.translationZh}</div>
+
+                        {/* Intonation Pitch SVG Curve */}
+                        {ex.intonationPattern && (
+                          <svg viewBox="0 0 260 44" className="w-full h-11 bg-white border border-slate-200 rounded">
+                            {ex.intonationPattern === 'falling' && (
+                              <path d="M 16 14 Q 140 16, 236 34" fill="none" stroke="#2563EB" strokeWidth="2.5" />
+                            )}
+                            {ex.intonationPattern === 'rising' && (
+                              <path d="M 16 32 Q 140 30, 236 10" fill="none" stroke="#059669" strokeWidth="2.5" />
+                            )}
+                            {ex.intonationPattern === 'fall-rise' && (
+                              <path d="M 16 28 Q 75 10, 128 10 M 145 14 Q 195 20, 240 36" fill="none" stroke="#D97706" strokeWidth="2.5" />
+                            )}
+                          </svg>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       )}
 
@@ -853,122 +927,93 @@ export const PronunciationView: React.FC<PronunciationViewProps> = ({
         </div>
       )}
 
-      {/* Tab 7: Recording & Canvas Waveform */}
-      {tab === 'record' && (
+      {/* Tab 7: Sentence & Paragraph AI Speech Recognition, Error Correction & Waveform Comparison */}
+      {tab === 'record' && activeRecordMaterial && (
         <div className="space-y-4">
-          <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center gap-2">
-            <span className="text-xs text-slate-500 mr-2">选择跟读例句：</span>
-            {RECORD_SENTENCES.map((s, idx) => (
-              <button
-                key={idx}
-                type="button"
-                onClick={() => setRecordIdx(idx)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-lg ${
-                  recordIdx === idx
-                    ? 'bg-blue-600 text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                例句 {idx + 1}
-              </button>
-            ))}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5" role="group" aria-label="句段跟读模式切换">
+                <button
+                  type="button"
+                  data-testid="pron-scope-sentence"
+                  onClick={() => {
+                    setRecordScope('sentence');
+                    setRecordIdx(0);
+                  }}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+                    recordScope === 'sentence'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  单句精练 ({CURATED_SENTENCE_PRACTICES.length})
+                </button>
+                <button
+                  type="button"
+                  data-testid="pron-scope-paragraph"
+                  onClick={() => {
+                    setRecordScope('paragraph');
+                    setRecordIdx(0);
+                  }}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+                    recordScope === 'paragraph'
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  段落朗读 ({paragraphMaterials.length})
+                </button>
+              </div>
+              <span className="text-xs text-slate-500">
+                支持麦克风录音转写、实时听写与逐词/逐句 AI 百分制纠错
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {activeRecordMaterials.map((item, idx) => {
+                const isSelected = idx === recordIdx % activeRecordMaterials.length;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`pron-material-${idx}`}
+                    onClick={() => setRecordIdx(idx)}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                      isSelected
+                        ? 'bg-blue-50 text-blue-800 border-blue-400'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {item.title}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <AudioRecorderCanvas
-            sentenceEn={RECORD_SENTENCES[recordIdx].en}
-            sentenceZh={RECORD_SENTENCES[recordIdx].zh}
+            sentenceEn={activeRecordMaterial.textEn}
+            sentenceZh={activeRecordMaterial.textZh}
             ttsRate={ttsRate}
           />
 
-          {/* Sentence Real-time Web Speech API Scoring */}
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
-                  <Mic className="w-4 h-4 text-blue-600" />
-                  <span>整句实时语音识别打分与纠错建议</span>
-                </div>
-                <div className="text-xs text-slate-500 mt-0.5">
-                  对比你朗读的整句内容与标准文本，给出百分制评分与逐词纠错提示
-                </div>
-              </div>
-              {!isListeningSpeech ? (
-                <button
-                  type="button"
-                  onClick={handleStartRealtimeRecognition}
-                  className="px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg flex items-center gap-1.5"
-                >
-                  <Mic className="w-3.5 h-3.5" />
-                  <span>开始整句语音识别</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleStopRealtimeRecognition}
-                  className="px-3.5 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg flex items-center gap-1.5"
-                >
-                  <Square className="w-3.5 h-3.5" />
-                  <span>停止识别</span>
-                </button>
-              )}
-            </div>
-
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={recognizedText}
-                onChange={(e) => setRecognizedText(e.target.value)}
-                placeholder="实时识别结果将显示在此，也可手动输入测试句比对..."
-                className="flex-1 px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900"
-              />
-              <button
-                type="button"
-                disabled={!recognizedText.trim()}
-                onClick={() => runPronEvaluation(recognizedText, true)}
-                className="px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 disabled:opacity-50 rounded-lg"
-              >
-                计算得分
-              </button>
-            </div>
-
-            {speechError && (
-              <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
-                {speechError}
-              </div>
-            )}
-
-            {scoreResult && (
-              <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-800">{scoreResult.feedbackZh}</span>
-                  <span className="px-2.5 py-0.5 rounded bg-blue-600 text-white font-mono font-bold text-sm">
-                    {scoreResult.score} / 100 分
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {scoreResult.wordMatches.map((wm, i) => (
-                    <span
-                      key={`${wm.word}-${i}`}
-                      className={`px-2 py-0.5 rounded text-xs font-medium ${
-                        wm.status === 'matched'
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : wm.status === 'close'
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-red-100 text-red-700 line-through'
-                      }`}
-                    >
-                      {wm.word}
-                    </span>
-                  ))}
-                </div>
-                <ul className="list-disc pl-4 text-xs text-slate-600 space-y-1">
-                  {scoreResult.tips.map((tip, i) => (
-                    <li key={i}>{tip}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
+          <AiSpeechAssessmentPanel
+            targetText={activeRecordMaterial.textEn}
+            targetZh={activeRecordMaterial.textZh}
+            targetTitle={activeRecordMaterial.title}
+            scope={activeRecordMaterial.scope}
+            focusHintZh={activeRecordMaterial.focusHintZh}
+            ttsRate={ttsRate}
+            onScoreRecorded={(res) => {
+              onRecordPronunciationScore?.({
+                targetType: res.scope,
+                targetLabel: activeRecordMaterial.title.slice(0, 18),
+                spokenText: res.spokenText,
+                score: res.score,
+                feedbackZh: res.feedbackZh,
+              });
+            }}
+          />
         </div>
       )}
     </div>

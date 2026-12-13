@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Lightbulb,
   Loader2,
+  Printer,
   RotateCcw,
   Sparkles,
   Star,
@@ -13,6 +14,7 @@ import {
   Trash2,
   AlertTriangle,
 } from 'lucide-react';
+import { MistakePrintCardsModal } from './MistakePrintCardsModal';
 import type {
   MistakeAiExplanation,
   MistakeCategoryTag,
@@ -160,6 +162,7 @@ export const MistakesView: React.FC<MistakesViewProps> = ({
   const [expandedExplainMap, setExpandedExplainMap] = useState<Record<string, boolean>>({});
   // Interactive answers for similar practice questions inside AI explanation: key = `${mistakeId}-${idx}`
   const [similarAnswers, setSimilarAnswers] = useState<Record<string, string>>({});
+  const [printModalOpen, setPrintModalOpen] = useState<boolean>(false);
 
   const questionsById = useMemo(() => {
     const map = new Map<string, QuizQuestion>();
@@ -337,6 +340,15 @@ export const MistakesView: React.FC<MistakesViewProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="mistake-open-print-btn"
+              onClick={() => setPrintModalOpen(true)}
+              className="px-3 py-2 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>打印清单 / PDF 纠错小卡片</span>
+            </button>
             {mistakes.length > 0 && (
               <button
                 type="button"
@@ -927,6 +939,14 @@ export const MistakesView: React.FC<MistakesViewProps> = ({
           })}
         </div>
       )}
+
+      <MistakePrintCardsModal
+        open={printModalOpen}
+        onClose={() => setPrintModalOpen(false)}
+        filteredMistakes={filteredMistakes}
+        allEffectiveMistakes={effectiveMistakes}
+        questionsById={questionsById}
+      />
     </div>
   );
 };

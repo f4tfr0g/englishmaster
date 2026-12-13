@@ -25,6 +25,7 @@ import {
   type ModuleHabitHeatmapCell,
   type StudyDurationTrendPoint,
 } from '../utils/dashboardAnalytics';
+import { getChartThemePalette, useDocumentThemeMode } from '../utils/theme';
 
 interface StudyProgressRechartsCardProps {
   studyLogs: StudySessionLog[];
@@ -68,13 +69,21 @@ interface HeatmapCellShapeProps {
   cx?: number;
   cy?: number;
   payload?: ModuleHabitHeatmapCell;
+  fills?: Record<0 | 1 | 2 | 3 | 4, string>;
+  strokes?: Record<0 | 1 | 2 | 3 | 4, string>;
 }
 
-const HeatmapCellShape: React.FC<HeatmapCellShapeProps> = ({ cx, cy, payload }) => {
+const HeatmapCellShape: React.FC<HeatmapCellShapeProps> = ({
+  cx,
+  cy,
+  payload,
+  fills = HEATMAP_FILLS,
+  strokes = HEATMAP_STROKES,
+}) => {
   if (typeof cx !== 'number' || typeof cy !== 'number' || !payload) return null;
   const size = 22;
-  const fill = HEATMAP_FILLS[payload.intensityLevel];
-  const stroke = HEATMAP_STROKES[payload.intensityLevel];
+  const fill = fills[payload.intensityLevel];
+  const stroke = strokes[payload.intensityLevel];
   return (
     <rect
       x={cx - size / 2}
@@ -181,6 +190,8 @@ export const StudyProgressRechartsCard: React.FC<StudyProgressRechartsCardProps>
   totalWritingPrompts,
   onNavigate,
 }) => {
+  const themeMode = useDocumentThemeMode();
+  const chartPalette = useMemo(() => getChartThemePalette(themeMode), [themeMode]);
   const [activeTab, setActiveTab] = useState<AnalyticsTab>('duration_line');
 
   const durationSummary = useMemo(
@@ -367,17 +378,17 @@ export const StudyProgressRechartsCard: React.FC<StudyProgressRechartsCardProps>
                     <stop offset="95%" stopColor="#2563eb" stopOpacity={0.02} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                <CartesianGrid strokeDasharray="3 3" stroke={chartPalette.gridStroke} vertical={false} />
                 <XAxis
                   dataKey="label"
-                  tick={{ fontSize: 11, fill: '#64748b' }}
-                  axisLine={{ stroke: '#cbd5e1' }}
+                  tick={{ fontSize: 11, fill: chartPalette.tickFill }}
+                  axisLine={{ stroke: chartPalette.axisStroke }}
                   tickLine={false}
                 />
                 <YAxis
                   yAxisId="left"
                   domain={[0, durationYMax]}
-                  tick={{ fontSize: 11, fill: '#64748b' }}
+                  tick={{ fontSize: 11, fill: chartPalette.tickFill }}
                   axisLine={false}
                   tickLine={false}
                   unit="分"
@@ -386,7 +397,7 @@ export const StudyProgressRechartsCard: React.FC<StudyProgressRechartsCardProps>
                   yAxisId="right"
                   orientation="right"
                   allowDecimals={false}
-                  tick={{ fontSize: 11, fill: '#94a3b8' }}
+                  tick={{ fontSize: 11, fill: chartPalette.tickFill }}
                   axisLine={false}
                   tickLine={false}
                   unit="次"
@@ -400,7 +411,7 @@ export const StudyProgressRechartsCard: React.FC<StudyProgressRechartsCardProps>
                   label={{
                     value: `每日目标 ${dailyGoalMinutes}m`,
                     position: 'insideTopRight',
-                    fill: '#b45309',
+                    fill: chartPalette.referenceGoalLabelFill,
                     fontSize: 11,
                   }}
                 />
@@ -408,7 +419,7 @@ export const StudyProgressRechartsCard: React.FC<StudyProgressRechartsCardProps>
                   yAxisId="right"
                   dataKey="sessions"
                   name="练习次数"
-                  fill="#cbd5e1"
+                  fill={chartPalette.barNeutralFill}
                   radius={[4, 4, 0, 0]}
                   barSize={14}
                   isAnimationActive={false}
@@ -418,11 +429,11 @@ export const StudyProgressRechartsCard: React.FC<StudyProgressRechartsCardProps>
                   type="monotone"
                   dataKey="minutes"
                   name="学习时长"
-                  stroke="#2563eb"
+                  stroke={chartPalette.isNight ? '#60a5fa' : '#2563eb'}
                   strokeWidth={2.5}
                   fill="url(#studyDurationAreaFill)"
-                  dot={{ r: 3.5, fill: '#2563eb', strokeWidth: 1.5, stroke: '#ffffff' }}
-                  activeDot={{ r: 5.5, fill: '#1d4ed8', stroke: '#ffffff', strokeWidth: 2 }}
+                  dot={{ r: 3.5, fill: chartPalette.isNight ? '#60a5fa' : '#2563eb', strokeWidth: 1.5, stroke: chartPalette.dotStroke }}
+                  activeDot={{ r: 5.5, fill: chartPalette.isNight ? '#93c5fd' : '#1d4ed8', stroke: chartPalette.dotStroke, strokeWidth: 2 }}
                   isAnimationActive={false}
                 />
               </ComposedChart>
@@ -445,17 +456,17 @@ export const StudyProgressRechartsCard: React.FC<StudyProgressRechartsCardProps>
                 data={moduleData}
                 margin={{ top: 14, right: 16, left: -10, bottom: 4 }}
               >
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                <CartesianGrid strokeDasharray="3 3" stroke={chartPalette.gridStroke} vertical={false} />
                 <XAxis
                   dataKey="name"
-                  tick={{ fontSize: 11, fill: '#334155', fontWeight: 500 }}
-                  axisLine={{ stroke: '#cbd5e1' }}
+                  tick={{ fontSize: 11, fill: chartPalette.strongTickFill, fontWeight: 500 }}
+                  axisLine={{ stroke: chartPalette.axisStroke }}
                   tickLine={false}
                 />
                 <YAxis
                   yAxisId="pct"
                   domain={[0, 100]}
-                  tick={{ fontSize: 11, fill: '#64748b' }}
+                  tick={{ fontSize: 11, fill: chartPalette.tickFill }}
                   axisLine={false}
                   tickLine={false}
                   unit="%"
@@ -464,7 +475,7 @@ export const StudyProgressRechartsCard: React.FC<StudyProgressRechartsCardProps>
                   yAxisId="mins"
                   orientation="right"
                   allowDecimals={false}
-                  tick={{ fontSize: 11, fill: '#d97706' }}
+                  tick={{ fontSize: 11, fill: chartPalette.isNight ? '#fbbf24' : '#d97706' }}
                   axisLine={false}
                   tickLine={false}
                   unit="分"
@@ -489,7 +500,7 @@ export const StudyProgressRechartsCard: React.FC<StudyProgressRechartsCardProps>
                   name="近14天时长"
                   stroke="#f59e0b"
                   strokeWidth={2.5}
-                  dot={{ r: 4, fill: '#f59e0b', stroke: '#ffffff', strokeWidth: 1.5 }}
+                  dot={{ r: 4, fill: '#f59e0b', stroke: chartPalette.dotStroke, strokeWidth: 1.5 }}
                   isAnimationActive={false}
                 />
               </ComposedChart>
@@ -536,8 +547,8 @@ export const StudyProgressRechartsCard: React.FC<StudyProgressRechartsCardProps>
                   title={`强度 Lv.${lvl}`}
                   className="inline-block w-3.5 h-3.5 rounded-[3px] border"
                   style={{
-                    backgroundColor: HEATMAP_FILLS[lvl],
-                    borderColor: HEATMAP_STROKES[lvl],
+                    backgroundColor: chartPalette.heatmapFills[lvl],
+                    borderColor: chartPalette.heatmapStrokes[lvl],
                   }}
                 />
               ))}
@@ -554,8 +565,8 @@ export const StudyProgressRechartsCard: React.FC<StudyProgressRechartsCardProps>
                   domain={[-0.6, heatmapData.dayLabels.length - 0.4]}
                   ticks={heatmapData.dayLabels.map((_, idx) => idx)}
                   tickFormatter={(val: number) => heatmapData.dayLabels[val] ?? ''}
-                  tick={{ fontSize: 11, fill: '#64748b' }}
-                  axisLine={{ stroke: '#cbd5e1' }}
+                  tick={{ fontSize: 11, fill: chartPalette.tickFill }}
+                  axisLine={{ stroke: chartPalette.axisStroke }}
                   tickLine={false}
                 />
                 <YAxis
@@ -564,7 +575,7 @@ export const StudyProgressRechartsCard: React.FC<StudyProgressRechartsCardProps>
                   domain={[-0.6, heatmapData.moduleLabels.length - 0.4]}
                   ticks={heatmapData.moduleLabels.map((_, idx) => idx)}
                   tickFormatter={(val: number) => heatmapData.moduleLabels[val] ?? ''}
-                  tick={{ fontSize: 11, fill: '#334155', fontWeight: 500 }}
+                  tick={{ fontSize: 11, fill: chartPalette.strongTickFill, fontWeight: 500 }}
                   axisLine={false}
                   tickLine={false}
                   width={76}
@@ -572,12 +583,17 @@ export const StudyProgressRechartsCard: React.FC<StudyProgressRechartsCardProps>
                 />
                 <ZAxis type="number" dataKey="intensityLevel" range={[360, 360]} />
                 <Tooltip
-                  cursor={{ strokeDasharray: '3 3', stroke: '#94a3b8' }}
+                  cursor={{ strokeDasharray: '3 3', stroke: chartPalette.tickFill }}
                   content={<HeatmapTooltip />}
                 />
                 <Scatter
                   data={heatmapData.cells}
-                  shape={<HeatmapCellShape />}
+                  shape={
+                    <HeatmapCellShape
+                      fills={chartPalette.heatmapFills}
+                      strokes={chartPalette.heatmapStrokes}
+                    />
+                  }
                   isAnimationActive={false}
                 />
               </ScatterChart>

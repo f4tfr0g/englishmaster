@@ -18,10 +18,23 @@ import {
   BarChart3,
   Settings,
   AlertCircle,
+  Eye,
+  Moon,
+  Sun,
+  User,
   Volume2,
   X,
 } from 'lucide-react';
-import type { BookId, NavSectionId, TextbookVolume } from '../types/learning';
+import type { StudentUserProfile } from '../core/contracts/modules';
+import type {
+  BookId,
+  GrammarPoint,
+  NavSectionId,
+  TextbookVolume,
+  ThemeMode,
+  VocabularyWord,
+} from '../types/learning';
+import { GlobalQuickSearch } from './GlobalQuickSearch';
 
 export interface NavItemConfig {
   id: NavSectionId;
@@ -55,6 +68,14 @@ interface AppShellProps {
   books: TextbookVolume[];
   onChangeBook: (bookId: BookId) => void;
   onStartDailyQuiz: () => void;
+  themeMode?: ThemeMode;
+  onToggleTheme?: () => void;
+  activeStudent?: StudentUserProfile | null;
+  onOpenAuthModal?: () => void;
+  vocabulary?: VocabularyWord[];
+  grammar?: GrammarPoint[];
+  onSelectVocabWord?: (word: VocabularyWord) => void;
+  onSelectGrammarPoint?: (point: GrammarPoint) => void;
   children: React.ReactNode;
 }
 
@@ -65,6 +86,14 @@ export const AppShell: React.FC<AppShellProps> = ({
   books,
   onChangeBook,
   onStartDailyQuiz,
+  themeMode = 'light',
+  onToggleTheme,
+  activeStudent,
+  onOpenAuthModal,
+  vocabulary = [],
+  grammar = [],
+  onSelectVocabWord,
+  onSelectGrammarPoint,
   children,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
@@ -72,6 +101,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const activeNav = NAV_ITEMS.find((n) => n.id === activeSection) ?? NAV_ITEMS[0];
   const currentBook = books.find((b) => b.id === currentBookId);
+  const isNight = themeMode === 'dark' || themeMode === 'eyecare';
 
   const handleNavClick = (id: NavSectionId) => {
     onSelectSection(id);
@@ -79,7 +109,10 @@ export const AppShell: React.FC<AppShellProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+    <div
+      data-app-shell="root"
+      className="min-h-screen bg-slate-50 text-slate-900 flex transition-colors duration-200"
+    >
       {/* Desktop Sidebar */}
       <aside
         aria-label="主导航"
@@ -115,6 +148,8 @@ export const AppShell: React.FC<AppShellProps> = ({
               <button
                 key={item.id}
                 type="button"
+                data-testid={`nav-${item.id}`}
+                data-route-id={item.id}
                 onClick={() => handleNavClick(item.id)}
                 aria-current={isActive ? 'page' : undefined}
                 title={collapsed ? item.label : undefined}
@@ -160,6 +195,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <button
                     key={item.id}
                     type="button"
+                    data-testid={`mobile-nav-${item.id}`}
+                    data-route-id={item.id}
                     onClick={() => handleNavClick(item.id)}
                     aria-current={isActive ? 'page' : undefined}
                     className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
@@ -180,7 +217,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-16 print:hidden bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 sm:gap-8 sticky top-0 z-30">
+        <header className="h-16 print:hidden bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -191,15 +228,23 @@ export const AppShell: React.FC<AppShellProps> = ({
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="text-slate-500 hidden sm:inline whitespace-nowrap">初中英语智能学习系统</span>
-              <span className="text-slate-300 hidden sm:inline" aria-hidden="true">/</span>
+              <span className="text-slate-500 hidden 2xl:inline whitespace-nowrap">初中英语智能学习系统</span>
+              <span className="text-slate-300 hidden 2xl:inline" aria-hidden="true">/</span>
               <h1 className="font-display font-semibold text-slate-900 truncate">{activeNav.label}</h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-4 shrink-0">
-            <label className="hidden md:flex items-center gap-2 text-xs text-slate-600">
-              <span className="whitespace-nowrap">当前册别</span>
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0 ml-auto">
+            {onSelectVocabWord && onSelectGrammarPoint && (
+              <GlobalQuickSearch
+                vocabulary={vocabulary}
+                grammar={grammar}
+                onSelectVocabWord={onSelectVocabWord}
+                onSelectGrammarPoint={onSelectGrammarPoint}
+              />
+            )}
+            <label className="hidden lg:flex items-center gap-2 text-xs text-slate-600">
+              <span className="whitespace-nowrap hidden xl:inline">当前册别</span>
               <select
                 aria-label="选择当前学习册别"
                 value={currentBookId}
@@ -214,10 +259,75 @@ export const AppShell: React.FC<AppShellProps> = ({
               </select>
             </label>
 
+            {onToggleTheme && (
+              <button
+                type="button"
+                data-testid="global-theme-toggle"
+                onClick={onToggleTheme}
+                aria-pressed={isNight}
+                aria-label={
+                  themeMode === 'eyecare'
+                    ? '当前为护眼夜间模式，点击切换回日间模式'
+                    : themeMode === 'dark'
+                      ? '当前为暗色夜间模式，点击切换回日间模式'
+                      : '当前为日间模式，点击一键开启暗色或护眼夜间模式'
+                }
+                title={
+                  themeMode === 'eyecare'
+                    ? '护眼夜间模式（点击切回日间）'
+                    : themeMode === 'dark'
+                      ? '深色夜间模式（点击切回日间）'
+                      : '一键开启夜间护眼模式'
+                }
+                className={`px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-lg border inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                  themeMode === 'eyecare'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                    : themeMode === 'dark'
+                      ? 'bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100'
+                      : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {themeMode === 'eyecare' ? (
+                  <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                ) : themeMode === 'dark' ? (
+                  <Sun className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Moon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span className="hidden xl:inline">
+                  {themeMode === 'eyecare'
+                    ? '护眼夜间'
+                    : themeMode === 'dark'
+                      ? '暗色夜间'
+                      : '夜间模式'}
+                </span>
+              </button>
+            )}
+
+            {onOpenAuthModal && (
+              <button
+                type="button"
+                data-testid="header-auth-button"
+                onClick={onOpenAuthModal}
+                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600"
+              >
+                <span className="w-5 h-5 rounded bg-blue-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                  {activeStudent?.avatarText || activeStudent?.displayName?.slice(0, 1) || (
+                    <User className="w-3 h-3" />
+                  )}
+                </span>
+                <span className="hidden xl:inline">
+                  {activeStudent && activeStudent.studentId !== 'stu_guest_default'
+                    ? activeStudent.displayName
+                    : '登录 / 切换账号'}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onStartDailyQuiz}
-              className="px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600"
+              className="px-3.5 sm:px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600"
             >
               每日练习
             </button>
