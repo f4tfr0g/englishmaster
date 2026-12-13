@@ -3,7 +3,15 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, ThinkingLevel, Type, type Schema } from '@google/genai';
+import {
+  GoogleGenAI,
+  Modality,
+  ThinkingLevel,
+  Type,
+  type LiveServerMessage,
+  type Schema,
+} from '@google/genai';
+import { WebSocketServer, type WebSocket } from 'ws';
 import type {
   AiReviewGuideResponse,
   AiStudyPlanResponse,
@@ -28,6 +36,15 @@ import {
   normalizeAiSpeechAssessmentResponse,
   splitEnglishSentences,
 } from './src/utils/speakingAiAssessment';
+import {
+  buildLiveVoiceSystemPrompt,
+  buildRoleplayPartnerSystemPrompt,
+  extractStreamingEnglishReply,
+  normalizeRoleplayEvaluation,
+  splitRoleplayReplyAndTranslation,
+  type RoleplayHistoryTurn,
+  type RoleplayVoiceName,
+} from './src/utils/speakingRoleplay';
 import { createCoreApiRouter } from './src/core/api/coreApiServer';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -119,6 +136,31 @@ function createGeminiClient(explicitKey?: string): GoogleGenAI {
       },
     },
   });
+}
+
+let cachedV1BetaClient: { key: string; client: GoogleGenAI } | null = null;
+
+function getV1BetaGeminiClient(explicitKey?: string): GoogleGenAI {
+  const apiKey = explicitKey ?? getGeminiApiKey();
+  if (!apiKey) {
+    throw new Error('未检测到有效的 GEMINI_API_KEY，请在 Settings > Secrets 中配置有效的 Gemini API 密钥。');
+  }
+  if (cachedV1BetaClient && cachedV1BetaClient.key === apiKey) {
+    return cachedV1BetaClient.client;
+  }
+  const useVertex = isVertexExpressKey(apiKey);
+  const client = new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    ...(useVertex ? { vertexai: true } : {}),
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+  cachedV1BetaClient = { key: apiKey, client };
+  return client;
 }
 
 type ProviderChoice = 'auto' | 'gemini' | 'openai';
@@ -949,6 +991,394 @@ async function startServer() {
     }
   });
 
+  // 3c. Gemini Open-Ended Roleplay Conversation + Real-Time Streaming Error Correction (SSE)
+  app.post('/api/speaking/roleplay/stream', async (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    let clientClosed = false;
+    req.on('close', () => {
+      clientClosed = true;
+    });
+
+    const sendSse = (event: string, payload: unknown) => {
+      if (clientClosed || res.writableEnded) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    try {
+      const scenarioTitle = String(req.body?.scenarioTitle ?? '英语自由角色扮演').trim().slice(0, 100);
+      const scenarioTitleEn = String(req.body?.scenarioTitleEn ?? 'Free Speaking Roleplay').trim().slice(0, 120);
+      const aiRoleName = String(req.body?.aiRoleName ?? 'Speaking Partner').trim().slice(0, 80);
+      const aiRoleDesc = String(req.body?.aiRoleDesc ?? 'Friendly English speaking coach').trim().slice(0, 320);
+      const userRoleName = String(req.body?.userRoleName ?? 'Student').trim().slice(0, 60);
+      const targetExpressions = Array.isArray(req.body?.targetExpressions)
+        ? req.body.targetExpressions.map((x: unknown) => String(x ?? '').trim()).filter(Boolean).slice(0, 8)
+        : [];
+      const rawHistory = Array.isArray(req.body?.history)
+        ? (req.body.history as RoleplayHistoryTurn[])
+            .slice(-12)
+            .map((h) => ({
+              role: h?.role === 'user' ? ('user' as const) : ('ai' as const),
+              textEn: String(h?.textEn ?? '').trim().slice(0, 600),
+            }))
+            .filter((h) => Boolean(h.textEn))
+        : [];
+      const mode: 'full' | 'evaluate_only' =
+        req.body?.mode === 'evaluate_only' ? 'evaluate_only' : 'full';
+      const preferredProvider = req.body?.preferredProvider as ProviderChoice | undefined;
+
+      let userText =
+        typeof req.body?.userText === 'string' ? req.body.userText.trim().slice(0, 1200) : '';
+      const rawAudioBase64 =
+        typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+      const rawAudioMimeType =
+        typeof req.body?.audioMimeType === 'string' ? req.body.audioMimeType.trim() : 'audio/webm';
+
+      let transcriptSource: 'gemini_transcribe' | 'web_speech' | 'typed' = userText
+        ? 'typed'
+        : 'gemini_transcribe';
+
+      if (rawAudioBase64 && !userText) {
+        const cleanBase64 = rawAudioBase64.replace(/^data:audio\/[a-zA-Z0-9.+-]+;base64,/, '');
+        if (!cleanBase64 || cleanBase64.length > 12 * 1024 * 1024) {
+          sendSse('error', { status: 400, message: '录音音频为空或体积过大，请控制在 60 秒以内。' });
+          res.end();
+          return;
+        }
+        const safeMimeType = /^audio\/[a-zA-Z0-9.+-]+$/.test(rawAudioMimeType.split(';')[0])
+          ? rawAudioMimeType.split(';')[0]
+          : 'audio/webm';
+
+        const geminiKey = getGeminiApiKey();
+        if (!geminiKey) {
+          sendSse('error', {
+            status: 401,
+            message: '语音转写需要有效的 GEMINI_API_KEY，请在 Settings > Secrets 配置密钥或改用浏览器语音听写/文字输入。',
+          });
+          res.end();
+          return;
+        }
+
+        sendSse('eval_stage', { stage: 'transcribing', message: 'Gemini 3.5 Transcribe 正在识别你的英语语音...' });
+        const ai = createGeminiClient(geminiKey);
+        const transcribeResp = await ai.models.generateContent({
+          model: 'gemini-3.5-transcribe',
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: safeMimeType,
+                  data: cleanBase64,
+                },
+              },
+              {
+                text: [
+                  'Transcribe what the Chinese middle-school student actually said in English verbatim.',
+                  'Preserve grammatical errors or hesitations faithfully without silently fixing them.',
+                  `Conversation topic: ${scenarioTitleEn}`,
+                  'Return ONLY the plain English transcript text.',
+                ].join('\n'),
+              },
+            ],
+          },
+        });
+        userText = (transcribeResp.text ?? '').trim();
+        transcriptSource = 'gemini_transcribe';
+        if (!userText) {
+          sendSse('error', {
+            status: 400,
+            message: '未能识别到清晰英文语音，请靠近麦克风重新录制，或直接在下方输入英文对话。',
+          });
+          res.end();
+          return;
+        }
+        sendSse('transcript', { text: userText, source: transcriptSource });
+      }
+
+      if (!userText) {
+        sendSse('error', { status: 400, message: '请先说话录音或输入一句英文对话内容。' });
+        res.end();
+        return;
+      }
+
+      const geminiKey = getGeminiApiKey();
+      const openAiKey = getOpenAiApiKey();
+      const useGemini =
+        preferredProvider === 'gemini' ||
+        (preferredProvider !== 'openai' && Boolean(geminiKey));
+
+      if (!useGemini && !openAiKey) {
+        sendSse('error', {
+          status: 401,
+          message: '未检测到有效的 GEMINI_API_KEY 或 OPENAI_API_KEY，请在 Settings > Secrets 中配置后再重试。',
+        });
+        res.end();
+        return;
+      }
+
+      sendSse('eval_stage', {
+        stage: 'analyzing',
+        message: '正在流式生成角色回复，并同步诊断语法、用词与地道表达...',
+      });
+
+      const historyTranscript = rawHistory
+        .map((h) => `${h.role === 'user' ? userRoleName : aiRoleName}: ${h.textEn}`)
+        .join('\n');
+
+      const evalPrompt = [
+        `Evaluate the Chinese junior high school student's latest English utterance inside an open-ended spoken roleplay.`,
+        `Scenario: ${scenarioTitleEn} (${scenarioTitle})`,
+        `Partner Role: ${aiRoleName}`,
+        historyTranscript ? `Previous Dialogue:\n${historyTranscript}` : '',
+        `Student's Utterance to Evaluate:\n"${userText}"`,
+        'Evaluation rules:',
+        '- Grade fairly and encouragingly for a Chinese junior high student (CEFR A2-B1) across 4 dimensions (0-100): `grammar`, `vocabulary`, `fluency`, `relevance`, plus `overallScore`.',
+        '- `correctedSentence`: minimally corrected natural English version of what the student meant (if already completely natural, repeat it cleanly).',
+        '- `nativeUpgradeEn`: a slightly more idiomatic, high-scoring Zhongkao oral English upgrade sentence.',
+        '- `issues`: array (0 to 5 items) listing specific grammar/tense/preposition/vocabulary/expression issues found in the student utterance. If there are no errors, return an empty array `[]`.',
+        '- `praiseZh`: 1 concise encouraging Chinese sentence praising what the student did well.',
+        '- `nextHintEn` & `nextHintZh`: 1 helpful suggested sentence starter (English + Chinese) the student could say next in this conversation.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const evalSchema: Schema = {
+        type: Type.OBJECT,
+        properties: {
+          overallScore: { type: Type.NUMBER },
+          dimensions: {
+            type: Type.OBJECT,
+            properties: {
+              grammar: { type: Type.NUMBER },
+              vocabulary: { type: Type.NUMBER },
+              fluency: { type: Type.NUMBER },
+              relevance: { type: Type.NUMBER },
+            },
+            required: ['grammar', 'vocabulary', 'fluency', 'relevance'],
+          },
+          correctedSentence: { type: Type.STRING },
+          nativeUpgradeEn: { type: Type.STRING },
+          issues: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                original: { type: Type.STRING },
+                corrected: { type: Type.STRING },
+                category: { type: Type.STRING },
+                explanationZh: { type: Type.STRING },
+              },
+              required: ['original', 'corrected', 'category', 'explanationZh'],
+            },
+          },
+          praiseZh: { type: Type.STRING },
+          nextHintEn: { type: Type.STRING },
+          nextHintZh: { type: Type.STRING },
+        },
+        required: [
+          'overallScore',
+          'dimensions',
+          'correctedSentence',
+          'nativeUpgradeEn',
+          'issues',
+          'praiseZh',
+          'nextHintEn',
+          'nextHintZh',
+        ],
+      };
+
+      const runEvaluationTask = async () => {
+        const evalResult = await callStructuredAi<Record<string, unknown>>({
+          systemInstruction:
+            'You are an expert Chinese Zhongkao English speaking coach and real-time error-correction tutor. Identify concrete grammar, tense, article, preposition, or Chinglish expression errors accurately and give crisp Chinese explanations.',
+          prompt: evalPrompt,
+          geminiSchema: evalSchema,
+          preferredProvider,
+        });
+        const normalizedEval = normalizeRoleplayEvaluation(
+          evalResult.data,
+          userText,
+          evalResult.providerLabel,
+        );
+        sendSse('eval_done', normalizedEval);
+      };
+
+      const runReplyStreamTask = async () => {
+        if (mode === 'evaluate_only') return;
+
+        const partnerSystemPrompt = buildRoleplayPartnerSystemPrompt({
+          scenarioTitle,
+          scenarioTitleEn,
+          aiRoleName,
+          aiRoleDesc,
+          userRoleName,
+          targetExpressions,
+        });
+
+        if (useGemini && geminiKey) {
+          const ai = createGeminiClient(geminiKey);
+          const contents = [
+            ...rawHistory.map((h) => ({
+              role: h.role === 'user' ? ('user' as const) : ('model' as const),
+              parts: [{ text: h.textEn }],
+            })),
+            { role: 'user' as const, parts: [{ text: userText }] },
+          ];
+
+          const stream = await ai.models.generateContentStream({
+            model: 'gemini-4-hydrogen',
+            contents,
+            config: {
+              systemInstruction: partnerSystemPrompt,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          });
+
+          let fullRaw = '';
+          let sentEnLen = 0;
+          for await (const chunk of stream) {
+            if (clientClosed) break;
+            const piece = chunk.text ?? '';
+            if (!piece) continue;
+            fullRaw += piece;
+            const currentEn = extractStreamingEnglishReply(fullRaw);
+            if (currentEn.length > sentEnLen) {
+              const delta = currentEn.slice(sentEnLen);
+              sentEnLen = currentEn.length;
+              sendSse('reply_delta', { delta });
+            }
+          }
+
+          const { textEn, textZh } = splitRoleplayReplyAndTranslation(fullRaw);
+          sendSse('reply_done', {
+            textEn: textEn || fullRaw.trim(),
+            textZh,
+            providerLabel: 'Gemini 4 Hydrogen 语音对话引擎',
+          });
+          return;
+        }
+
+        // OpenAI-compatible non-streaming fallback if Gemini key isn't active
+        const fallbackReply = await callStructuredAi<{ textEn: string; textZh: string }>({
+          systemInstruction: partnerSystemPrompt,
+          prompt: [
+            historyTranscript ? `Conversation so far:\n${historyTranscript}` : '',
+            `Student just said: "${userText}"`,
+            'Return strict JSON with `textEn` (natural in-character English reply, 2-3 sentences) and `textZh` (Chinese translation).',
+          ]
+            .filter(Boolean)
+            .join('\n'),
+          geminiSchema: {
+            type: Type.OBJECT,
+            properties: {
+              textEn: { type: Type.STRING },
+              textZh: { type: Type.STRING },
+            },
+            required: ['textEn', 'textZh'],
+          },
+          preferredProvider: 'openai',
+        });
+        const textEn = String(fallbackReply.data?.textEn ?? '').trim();
+        const textZh = String(fallbackReply.data?.textZh ?? '').trim();
+        if (textEn) sendSse('reply_delta', { delta: textEn });
+        sendSse('reply_done', {
+          textEn,
+          textZh,
+          providerLabel: fallbackReply.providerLabel,
+        });
+      };
+
+      await Promise.all([runReplyStreamTask(), runEvaluationTask()]);
+      sendSse('done', { ok: true });
+      if (!res.writableEnded) res.end();
+    } catch (err: unknown) {
+      const { status, message } = formatAiError(err, 'Gemini 语音角色扮演流式评测失败');
+      sendSse('error', { status, message });
+      if (!res.writableEnded) res.end();
+    }
+  });
+
+  // 3d. Gemini Text-to-Speech (gemini-3.8-flash-lite-tts via v1beta ttsAi)
+  app.post('/api/speaking/tts', async (req, res) => {
+    try {
+      const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 1000) : '';
+      const voiceRaw = String(req.body?.voiceName ?? 'Zephyr').trim();
+      const allowedVoices = new Set<RoleplayVoiceName>([
+        'Zephyr',
+        'Puck',
+        'Kore',
+        'Charon',
+        'Fenrir',
+      ]);
+      const voiceName: RoleplayVoiceName = allowedVoices.has(voiceRaw as RoleplayVoiceName)
+        ? (voiceRaw as RoleplayVoiceName)
+        : 'Zephyr';
+      const style = String(
+        req.body?.style ?? 'Warm, natural, clear junior high English speaking partner',
+      )
+        .trim()
+        .slice(0, 140);
+
+      if (!text) {
+        res.status(400).json({ error: '缺少需要合成语音的英文文本。' });
+        return;
+      }
+
+      const geminiKey = getGeminiApiKey();
+      if (!geminiKey) {
+        res.status(401).json({
+          error: 'Gemini 语音合成需要有效的 GEMINI_API_KEY，请在 Settings > Secrets 配置密钥。',
+        });
+        return;
+      }
+
+      const ttsAi = getV1BetaGeminiClient(geminiKey);
+      const response = await ttsAi.models.generateContent({
+        model: 'gemini-3.8-flash-lite-tts',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text,
+                speechMetadata: {
+                  style,
+                },
+              },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName },
+            },
+          },
+        },
+      });
+
+      const audioBase64 =
+        response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data ?? '';
+      if (!audioBase64) {
+        res.status(502).json({ error: 'Gemini TTS 未返回有效音频数据。' });
+        return;
+      }
+
+      res.json({
+        audioBase64,
+        mimeType: 'audio/wav',
+        voiceName,
+      });
+    } catch (err: unknown) {
+      const { status, message } = formatAiError(err, 'Gemini 语音合成失败');
+      res.status(status).json({ error: message });
+    }
+  });
+
   // 4. AI 7-Day Smart Study Plan
   app.post('/api/study/plan', async (req, res) => {
     try {
@@ -1668,6 +2098,155 @@ ${cleanOrigExp ? `【基础解析参考】${cleanOrigExp}` : ''}`,
 
   const httpServer = http.createServer(app);
 
+  // WebSocket bridge for Gemini Live API (gemini-4-live) real-time duplex voice roleplay
+  const speakingLiveWss = new WebSocketServer({ noServer: true });
+
+  speakingLiveWss.on('connection', (clientWs: WebSocket) => {
+    let liveSession: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
+    let isClosing = false;
+
+    const safeSend = (payload: unknown) => {
+      if (clientWs.readyState === clientWs.OPEN) {
+        clientWs.send(JSON.stringify(payload));
+      }
+    };
+
+    const cleanup = () => {
+      if (isClosing) return;
+      isClosing = true;
+      if (liveSession) {
+        try {
+          liveSession.close();
+        } catch {
+          // ignore
+        }
+        liveSession = null;
+      }
+    };
+
+    clientWs.on('close', cleanup);
+    clientWs.on('error', cleanup);
+
+    clientWs.on('message', async (rawData) => {
+      try {
+        const msg = JSON.parse(rawData.toString()) as {
+          type?: string;
+          data?: string;
+          text?: string;
+          scenarioTitle?: string;
+          scenarioTitleEn?: string;
+          aiRoleName?: string;
+          aiRoleDesc?: string;
+          targetExpressions?: string[];
+          voiceName?: string;
+        };
+
+        if (msg.type === 'setup') {
+          if (liveSession) return;
+          const geminiKey = getGeminiApiKey();
+          if (!geminiKey) {
+            safeSend({
+              type: 'error',
+              message: 'Gemini Live 实时语音对话需要有效的 GEMINI_API_KEY，请在 Settings > Secrets 中配置。',
+            });
+            clientWs.close();
+            return;
+          }
+
+          const allowedVoices = new Set<RoleplayVoiceName>([
+            'Zephyr',
+            'Puck',
+            'Kore',
+            'Charon',
+            'Fenrir',
+          ]);
+          const voiceName: RoleplayVoiceName = allowedVoices.has(msg.voiceName as RoleplayVoiceName)
+            ? (msg.voiceName as RoleplayVoiceName)
+            : 'Zephyr';
+
+          const liveAi = getV1BetaGeminiClient(geminiKey);
+          const systemInstruction = buildLiveVoiceSystemPrompt({
+            scenarioTitle: String(msg.scenarioTitle ?? '英语角色扮演'),
+            scenarioTitleEn: String(msg.scenarioTitleEn ?? 'English Speaking Roleplay'),
+            aiRoleName: String(msg.aiRoleName ?? 'Speaking Partner'),
+            aiRoleDesc: String(msg.aiRoleDesc ?? 'Warm, encouraging middle-school English tutor'),
+            targetExpressions: Array.isArray(msg.targetExpressions) ? msg.targetExpressions : [],
+          });
+
+          liveSession = await liveAi.live.connect({
+            model: 'gemini-4-live',
+            config: {
+              responseModalities: [Modality.AUDIO],
+              speechConfig: {
+                voiceConfig: { prebuiltVoiceConfig: { voiceName } },
+              },
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              systemInstruction,
+            },
+            callbacks: {
+              onmessage: (message: LiveServerMessage) => {
+                const content = message.serverContent;
+                if (content?.inputTranscription?.text) {
+                  safeSend({
+                    type: 'input_transcript',
+                    text: content.inputTranscription.text,
+                  });
+                }
+                if (content?.outputTranscription?.text) {
+                  safeSend({
+                    type: 'output_transcript',
+                    text: content.outputTranscription.text,
+                  });
+                }
+                for (const part of content?.modelTurn?.parts ?? []) {
+                  if (part.inlineData?.data) {
+                    safeSend({
+                      type: 'audio',
+                      data: part.inlineData.data,
+                    });
+                  }
+                }
+                if (content?.interrupted) {
+                  safeSend({ type: 'interrupted' });
+                }
+                if (content?.turnComplete) {
+                  safeSend({ type: 'turn_complete' });
+                }
+              },
+              onerror: (errEvent) => {
+                safeSend({
+                  type: 'error',
+                  message: `Gemini Live 连接异常：${String(errEvent?.message ?? '请稍后重试')}`,
+                });
+              },
+              onclose: () => {
+                safeSend({ type: 'session_closed' });
+              },
+            },
+          });
+
+          safeSend({ type: 'ready', voiceName });
+          return;
+        }
+
+        if (!liveSession) return;
+
+        if (msg.type === 'audio' && typeof msg.data === 'string' && msg.data.length > 0) {
+          liveSession.sendRealtimeInput({
+            audio: { data: msg.data, mimeType: 'audio/pcm;rate=16000' },
+          });
+        } else if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.trim()) {
+          liveSession.sendRealtimeInput({ text: msg.text.trim() });
+        }
+      } catch (err: unknown) {
+        const { message } = formatAiError(err, 'Gemini Live 实时语音交互失败');
+        safeSend({ type: 'error', message });
+      }
+    });
+  });
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -1686,6 +2265,19 @@ ${cleanOrigExp ? `【基础解析参考】${cleanOrigExp}` : ''}`,
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
+
+  httpServer.on('upgrade', (req, socket, head) => {
+    try {
+      const reqUrl = new URL(req.url || '/', 'http://localhost');
+      if (reqUrl.pathname === '/ws/speaking-live') {
+        speakingLiveWss.handleUpgrade(req, socket, head, (ws) => {
+          speakingLiveWss.emit('connection', ws, req);
+        });
+      }
+    } catch {
+      // ignore malformed URL
+    }
+  });
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://localhost:${PORT}`);
