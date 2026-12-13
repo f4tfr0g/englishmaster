@@ -38,8 +38,12 @@ import {
   alignParagraphTranslations,
   extractPassageParagraphTexts,
   formatTranslationToggleLabel,
+  hasSavedPassageTranslation,
+  hydrateAllCachedPassageTranslationsAsync,
+  isValidTranslationList,
+  loadAllCachedPassageTranslationsSync,
   loadCachedPassageTranslation,
-  saveCachedPassageTranslation,
+  saveCachedPassageTranslationAsync,
 } from '../utils/zhongkao150Translation';
 import { ContextContent } from './ContextContent';
 import {
@@ -192,11 +196,14 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
   const [speechState, setSpeechState] = useState<'idle' | 'playing' | 'paused'>('idle');
   const [audioNotice, setAudioNotice] = useState<string | null>(null);
   const [showTranslation, setShowTranslation] = useState(false);
-  const [translationMap, setTranslationMap] = useState<Record<string, string[]>>({});
+  const [translationMap, setTranslationMap] = useState<Record<string, string[]>>(() =>
+    loadAllCachedPassageTranslationsSync(),
+  );
   const [translationLoading, setTranslationLoading] = useState(false);
   const [translationError, setTranslationError] = useState<string | null>(null);
   const audioRunIdRef = useRef(0);
   const translationReqIdRef = useRef(0);
+  const userToggledHideRef = useRef<Record<string, boolean>>({});
   const blankInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
 
   useEffect(() => {
@@ -222,6 +229,18 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
           setLoading(false);
         }
       });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Hydrate all saved 逐段精译 records from IndexedDB + localStorage on mount
+  useEffect(() => {
+    let cancelled = false;
+    void hydrateAllCachedPassageTranslationsAsync().then((hydrated) => {
+      if (cancelled || Object.keys(hydrated).length === 0) return;
+      setTranslationMap((prev) => ({ ...hydrated, ...prev }));
+    });
     return () => {
       cancelled = true;
     };
@@ -276,18 +295,39 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
     return () => window.clearInterval(id);
   }, [activePassage?.id, submitted]);
 
+  // If IndexedDB finishes hydrating while an active passage is open, auto-show its saved translation
+  useEffect(() => {
+    if (!activePassage) return;
+    if (userToggledHideRef.current[activePassage.id]) return;
+    const paragraphs = extractPassageParagraphTexts(activePassage);
+    const saved = translationMap[activePassage.id];
+    if (isValidTranslationList(saved, paragraphs.length)) {
+      setShowTranslation(true);
+    }
+  }, [activePassage, translationMap]);
+
   const openPassage = (passage: Zhongkao150Passage) => {
     stopAudio();
     translationReqIdRef.current += 1;
+    delete userToggledHideRef.current[passage.id];
     setAudioNotice(null);
-    setShowTranslation(false);
     setTranslationLoading(false);
     setTranslationError(null);
 
     const paragraphs = extractPassageParagraphTexts(passage);
-    const cachedZh = loadCachedPassageTranslation(passage.id, paragraphs.length);
+    const inMemoryZh = translationMap[passage.id];
+    const cachedZh = isValidTranslationList(inMemoryZh, paragraphs.length)
+      ? inMemoryZh
+      : loadCachedPassageTranslation(passage.id, paragraphs.length);
+
     if (cachedZh) {
-      setTranslationMap((prev) => ({ ...prev, [passage.id]: cachedZh }));
+      if (!isValidTranslationList(inMemoryZh, paragraphs.length)) {
+        setTranslationMap((prev) => ({ ...prev, [passage.id]: cachedZh }));
+      }
+      // Saved 逐段精译 exists: auto-display immediately without requiring user to click again
+      setShowTranslation(true);
+    } else {
+      setShowTranslation(false);
     }
 
     setActivePassageId(passage.id);
@@ -448,7 +488,9 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
       }
 
       setTranslationMap((prev) => ({ ...prev, [targetPassageId]: aligned }));
-      saveCachedPassageTranslation(targetPassageId, aligned);
+      delete userToggledHideRef.current[targetPassageId];
+      setShowTranslation(true);
+      await saveCachedPassageTranslationAsync(targetPassageId, aligned);
     } catch (err: unknown) {
       if (translationReqIdRef.current !== reqId) return;
       setTranslationError(
@@ -466,27 +508,25 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
 
     if (showTranslation) {
       translationReqIdRef.current += 1;
+      userToggledHideRef.current[activePassage.id] = true;
       setTranslationLoading(false);
       setShowTranslation(false);
       return;
     }
 
+    userToggledHideRef.current[activePassage.id] = false;
     setShowTranslation(true);
     setTranslationError(null);
 
     const paragraphs = extractPassageParagraphTexts(activePassage);
     if (paragraphs.length === 0) return;
 
-    const existing =
-      translationMap[activePassage.id] ??
-      loadCachedPassageTranslation(activePassage.id, paragraphs.length);
+    const existing = isValidTranslationList(translationMap[activePassage.id], paragraphs.length)
+      ? translationMap[activePassage.id]
+      : loadCachedPassageTranslation(activePassage.id, paragraphs.length);
 
-    if (
-      existing &&
-      existing.length === paragraphs.length &&
-      existing.some((line) => line.trim().length > 0)
-    ) {
-      if (!translationMap[activePassage.id]) {
+    if (existing) {
+      if (!isValidTranslationList(translationMap[activePassage.id], paragraphs.length)) {
         setTranslationMap((prev) => ({ ...prev, [activePassage.id]: existing }));
       }
       return;
@@ -500,6 +540,7 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
 
   const handleRetryTranslation = () => {
     if (!activePassage || translationLoading) return;
+    userToggledHideRef.current[activePassage.id] = false;
     setShowTranslation(true);
     void fetchPassageParagraphTranslations(activePassage);
   };
@@ -1055,6 +1096,28 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
                 )}
 
                 {showTranslation &&
+                  hasSavedPassageTranslation(activeTranslations) &&
+                  !translationLoading && (
+                    <div
+                      data-testid="zk150-saved-translation-banner"
+                      className="text-xs text-emerald-800 bg-emerald-50/80 border border-emerald-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>已保存逐段精译 · 下次打开将自动显示，无需重新生成</span>
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="zk150-regenerate-paragraph-zh"
+                        onClick={handleRetryTranslation}
+                        className="text-slate-600 hover:text-blue-700 hover:underline font-medium whitespace-nowrap shrink-0"
+                      >
+                        重新生成译文
+                      </button>
+                    </div>
+                  )}
+
+                {showTranslation &&
                   (activeAnswerKey?.summaryZh || activeReferenceSentenceTranslations.length > 0) && (
                     <div
                       data-testid="zk150-reference-zh"
@@ -1064,7 +1127,7 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
                         <div className="space-y-1">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="font-semibold text-slate-800">参考译文导读（语篇解读）</span>
-                            {!(activeTranslations && activeTranslations.some((t) => t.trim().length > 0)) &&
+                            {!hasSavedPassageTranslation(activeTranslations) &&
                               !translationLoading && (
                                 <button
                                   type="button"
@@ -1079,6 +1142,21 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
                           <p className="text-slate-700">{activeAnswerKey.summaryZh}</p>
                         </div>
                       )}
+                      {!activeAnswerKey?.summaryZh &&
+                        !hasSavedPassageTranslation(activeTranslations) &&
+                        !translationLoading && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-800">逐段精译</span>
+                            <button
+                              type="button"
+                              data-testid="zk150-generate-paragraph-zh"
+                              onClick={handleRetryTranslation}
+                              className="text-blue-700 hover:underline font-medium whitespace-nowrap shrink-0"
+                            >
+                              生成逐段精译
+                            </button>
+                          </div>
+                        )}
                       {activeReferenceSentenceTranslations.length > 0 && (
                         <div className="space-y-1.5 pt-1.5 border-t border-slate-200/80">
                           <div className="font-semibold text-slate-800">重点长难句参考译文</div>
@@ -1211,6 +1289,28 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
                 )}
 
                 {showTranslation &&
+                  hasSavedPassageTranslation(activeTranslations) &&
+                  !translationLoading && (
+                    <div
+                      data-testid="zk150-saved-translation-banner"
+                      className="text-xs text-emerald-800 bg-emerald-50/80 border border-emerald-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>已保存逐段精译 · 下次打开将自动显示，无需重新生成</span>
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="zk150-regenerate-paragraph-zh"
+                        onClick={handleRetryTranslation}
+                        className="text-slate-600 hover:text-blue-700 hover:underline font-medium whitespace-nowrap shrink-0"
+                      >
+                        重新生成译文
+                      </button>
+                    </div>
+                  )}
+
+                {showTranslation &&
                   (activeAnswerKey?.summaryZh || activeReferenceSentenceTranslations.length > 0) && (
                     <div
                       data-testid="zk150-reference-zh"
@@ -1220,7 +1320,7 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
                         <div className="space-y-1">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="font-semibold text-slate-800">参考译文导读（语篇解读）</span>
-                            {!(activeTranslations && activeTranslations.some((t) => t.trim().length > 0)) &&
+                            {!hasSavedPassageTranslation(activeTranslations) &&
                               !translationLoading && (
                                 <button
                                   type="button"
@@ -1235,6 +1335,21 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
                           <p className="text-slate-700">{activeAnswerKey.summaryZh}</p>
                         </div>
                       )}
+                      {!activeAnswerKey?.summaryZh &&
+                        !hasSavedPassageTranslation(activeTranslations) &&
+                        !translationLoading && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-800">逐段精译</span>
+                            <button
+                              type="button"
+                              data-testid="zk150-generate-paragraph-zh"
+                              onClick={handleRetryTranslation}
+                              className="text-blue-700 hover:underline font-medium whitespace-nowrap shrink-0"
+                            >
+                              生成逐段精译
+                            </button>
+                          </div>
+                        )}
                       {activeReferenceSentenceTranslations.length > 0 && (
                         <div className="space-y-1.5 pt-1.5 border-t border-slate-200/80">
                           <div className="font-semibold text-slate-800">重点长难句参考译文</div>
@@ -2163,6 +2278,23 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
               <span className="font-semibold text-blue-700">
                 已完成 {completedSet.size} / {dataset.stats.totalPassages} 篇
               </span>
+              {Object.keys(translationMap).length > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    data-testid="zk150-saved-translations-total"
+                    className="font-medium text-emerald-700"
+                  >
+                    已存精译{' '}
+                    {
+                      dataset.passages.filter((p) =>
+                        hasSavedPassageTranslation(translationMap[p.id]),
+                      ).length
+                    }{' '}
+                    篇
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
@@ -2313,6 +2445,7 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
           {pagedPassages.map((passage) => {
             const isDone = completedSet.has(passage.id);
             const savedScore = progress.gradeScores[passage.id];
+            const hasSavedZh = hasSavedPassageTranslation(translationMap[passage.id]);
             return (
               <div
                 key={passage.id}
@@ -2325,6 +2458,17 @@ export const Zhongkao150PracticeView: React.FC<Zhongkao150PracticeViewProps> = (
                       TEST {passage.testNumber} · {passage.slot} {passage.typeLabel} · 建议{' '}
                       {passage.suggestedMinutes} 分钟
                       {passage.wordCount > 0 ? ` · ${passage.wordCount} 词` : ''}
+                      {hasSavedZh && (
+                        <>
+                          {' · '}
+                          <span
+                            data-testid={`zk150-has-translation-${passage.id}`}
+                            className="text-blue-700 font-medium"
+                          >
+                            已存精译
+                          </span>
+                        </>
+                      )}
                     </span>
                     {isDone && (
                       <span

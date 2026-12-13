@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  CheckCircle2,
   Compass,
   Eye,
   EyeOff,
@@ -328,6 +329,28 @@ export const ContextContent: React.FC<ContextContentProps> = ({
             </div>
           )}
 
+          {effectiveShowReadingTranslation && hasParagraphTranslation && !translationLoading && (
+            <div
+              data-testid="zk150-saved-translation-banner"
+              className="text-xs text-emerald-800 bg-emerald-50/80 border border-emerald-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>已保存逐段精译 · 下次打开将自动显示，无需重新生成</span>
+              </span>
+              {onRetryTranslation && (
+                <button
+                  type="button"
+                  data-testid="zk150-regenerate-paragraph-zh"
+                  onClick={onRetryTranslation}
+                  className="text-slate-600 hover:text-blue-700 hover:underline font-medium whitespace-nowrap shrink-0"
+                >
+                  重新生成译文
+                </button>
+              )}
+            </div>
+          )}
+
           {effectiveShowReadingTranslation &&
             (referenceSummaryZh || referenceSentenceTranslations.length > 0) && (
               <div
@@ -341,6 +364,7 @@ export const ContextContent: React.FC<ContextContentProps> = ({
                       {onRetryTranslation && !hasParagraphTranslation && !translationLoading && (
                         <button
                           type="button"
+                          data-testid="zk150-generate-paragraph-zh"
                           onClick={onRetryTranslation}
                           className="text-blue-700 hover:underline font-medium whitespace-nowrap shrink-0"
                         >
@@ -351,6 +375,22 @@ export const ContextContent: React.FC<ContextContentProps> = ({
                     <p className="text-slate-700">{referenceSummaryZh}</p>
                   </div>
                 )}
+                {!referenceSummaryZh &&
+                  onRetryTranslation &&
+                  !hasParagraphTranslation &&
+                  !translationLoading && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-800">逐段精译</span>
+                      <button
+                        type="button"
+                        data-testid="zk150-generate-paragraph-zh"
+                        onClick={onRetryTranslation}
+                        className="text-blue-700 hover:underline font-medium whitespace-nowrap shrink-0"
+                      >
+                        生成逐段精译
+                      </button>
+                    </div>
+                  )}
                 {referenceSentenceTranslations.length > 0 && (
                   <div className="space-y-1.5 pt-1.5 border-t border-slate-100">
                     <div className="font-semibold text-slate-800">重点长难句参考译文</div>

@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import {
   BookOpen,
   ChevronRight,
+  MessageSquare,
+  Mic,
   Search,
   Sparkles,
   Volume2,
@@ -15,6 +17,7 @@ import type {
 } from '../types/learning';
 import { AudioRecorderCanvas } from './AudioRecorderCanvas';
 import { AiSpeechAssessmentPanel } from './AiSpeechAssessmentPanel';
+import { GeminiRoleplayPanel } from './GeminiRoleplayPanel';
 import { speakEnglishText } from '../utils/audioSpeech';
 
 interface SpeakingViewProps {
@@ -42,6 +45,7 @@ export const SpeakingView: React.FC<SpeakingViewProps> = ({
   const [myRole, setMyRole] = useState<'A' | 'B'>('B');
   const [practiceLineIdx, setPracticeLineIdx] = useState(0);
   const [practiceScope, setPracticeScope] = useState<SpeechPracticeScope>('sentence');
+  const [speakingMode, setSpeakingMode] = useState<'drill' | 'roleplay'>('drill');
 
   const textbookSpeakings = useMemo(
     () => speakings.filter((s) => s.source === '教材原文'),
@@ -100,9 +104,71 @@ export const SpeakingView: React.FC<SpeakingViewProps> = ({
 
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      {/* Left Scenario Selector */}
-      <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl flex flex-col max-h-[820px]">
+    <div className="space-y-5">
+      {/* Top Mode Switcher: Scripted Pronunciation Drill vs Gemini Open-Ended Voice Roleplay */}
+      <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+        <div
+          role="tablist"
+          aria-label="口语训练模式切换"
+          className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={speakingMode === 'drill'}
+            data-testid="speaking-mode-drill"
+            onClick={() => setSpeakingMode('drill')}
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              speakingMode === 'drill'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Mic className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />
+            <span>情景跟读与发音诊断</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={speakingMode === 'roleplay'}
+            data-testid="speaking-mode-roleplay"
+            onClick={() => setSpeakingMode('roleplay')}
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              speakingMode === 'roleplay'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
+            <span>Gemini 语音角色扮演 & 实时流式纠错</span>
+          </button>
+        </div>
+        <span className="text-xs text-slate-500">
+          {speakingMode === 'roleplay'
+            ? '支持 Gemini Live 实时双工语音通话、逐轮语音识别、AI 原声回复与语法表达实时流式纠错'
+            : '支持教材与中考情景分角色跟读、音调波形对比及 AI 逐词纠音评测'}
+        </span>
+      </div>
+
+      {speakingMode === 'roleplay' ? (
+        <GeminiRoleplayPanel
+          linkedScenario={active}
+          ttsRate={ttsRate}
+          onTurnEvaluated={(res) => {
+            onRecordPronunciationScore?.({
+              targetType: 'paragraph',
+              targetLabel: `角色扮演·${res.scenarioTitle}`.slice(0, 16),
+              spokenText: res.spokenText,
+              score: res.score,
+              feedbackZh: res.feedbackZh,
+            });
+            onLogSpeakingPractice(`Gemini 语音角色扮演：${res.scenarioTitle} (${res.score}分)`);
+          }}
+        />
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Left Scenario Selector */}
+          <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl flex flex-col max-h-[820px]">
         <div className="p-3.5 border-b border-slate-100 space-y-2.5">
           <div className="flex flex-wrap gap-1.5" role="group" aria-label="口语场景来源筛选">
             <button
@@ -253,6 +319,15 @@ export const SpeakingView: React.FC<SpeakingViewProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="speaking-launch-roleplay-from-scenario"
+                    onClick={() => setSpeakingMode('roleplay')}
+                    className="px-3 py-1.5 text-xs font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/80 rounded-lg flex items-center gap-1.5"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>用本情景 AI 自由对话</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() =>
@@ -463,6 +538,8 @@ export const SpeakingView: React.FC<SpeakingViewProps> = ({
           </>
         )}
       </div>
+        </div>
+      )}
     </div>
   );
 };
